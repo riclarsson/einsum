@@ -72,13 +72,19 @@ ein::sum<"il", "ijk", "jkl">(C, S, T);   // C[i, l] = sum over j and k of S[i, j
 ## Accumulating
 
 `ein::add` takes the same arguments as `ein::sum` but adds to the output instead of overwriting it.
+A value right after the output scales the output first.
 With a scalar operand (index string `""`) as a factor, this covers BLAS-style `alpha` and `beta`:
 
 ```cpp
-ein::add<"ik", "ij", "jk">(C, A, B);             // C += A * B;
-ein::sum<"ij", "", "ij">(C, beta, C);            // C = beta * C;
-ein::add<"ik", "", "ij", "jk">(C, alpha, A, B);  // C += alpha * A * B;
+ein::add<"ik", "ij", "jk">(C, A, B);                    // C += A * B;
+ein::add<"ik", "ij", "jk">(C, beta, A, B);              // C = beta * C + A * B;
+ein::add<"ik", "", "ij", "jk">(C, beta, alpha, A, B);   // C = beta * C + alpha * A * B;
 ```
+
+The scale has no index string of its own, so only the `""` tells `ein::add<"i", "ij", "j">(y, b, C, x)`
+(`y = b * y + C * x`) apart from `ein::add<"i", "", "ij", "j">(y, a, C, x)` (`y += a * C * x`).
+The scale's type joins the common type like an input's (see Mixed types).
+Unlike BLAS, a `beta` of zero still reads the output, so a NaN already there stays NaN.
 
 ## Mixed types
 
