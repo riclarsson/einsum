@@ -167,7 +167,12 @@ constexpr decltype(auto) reddim_(T &&arr, std::size_t i [[maybe_unused]]) {
     return std::forward<T>(arr);
   } else if constexpr (n == 1) {
     if constexpr (N == 1) {
-      return arr[i];
+      // Index ranges by their own (signed) difference type: views take that
+      // in operator[], and a std::size_t would be an implicit conversion.
+      if constexpr (stdr::random_access_range<T>)
+        return stdr::begin(arr)[static_cast<stdr::range_difference_t<T>>(i)];
+      else
+        return arr[i];
     } else {
       return sub_<find_<c, cs>(), N>(arr, i);
     }
@@ -175,6 +180,31 @@ constexpr decltype(auto) reddim_(T &&arr, std::size_t i [[maybe_unused]]) {
     return reddim_<c, drop_<c, cs>()>(sub_<find_<c, cs>(), N>(arr, i), i);
   }
 }
+
+// The element type of an operand: an mdspan's or range's value type, or the
+// type of a scalar.
+template <typename X> consteval auto elem_() {
+  using U = std::remove_cvref_t<X>;
+  if constexpr (requires { typename U::extents_type; })
+    return std::type_identity<typename U::value_type>{};
+  else if constexpr (stdr::range<U>)
+    return std::type_identity<stdr::range_value_t<U>>{};
+  else
+    return std::type_identity<U>{};
+}
+template <typename X> using elem_t = typename decltype(elem_<X>())::type;
+
+// The type products are computed and summed in: the common type of the
+// output's and the inputs' element types (or the output's if there is none),
+// so nothing is narrowed before the result is stored.
+template <typename T, typename... X> consteval auto acc_() {
+  if constexpr (requires { typename std::common_type_t<T, elem_t<X>...>; })
+    return std::type_identity<std::common_type_t<T, elem_t<X>...>>{};
+  else
+    return std::type_identity<T>{};
+}
+template <typename T, typename... X>
+using acc_t = typename decltype(acc_<T, X...>())::type;
 
 // Which end of an operand's index string is contiguous in memory.
 enum class layout_ { right, left, unknown };
@@ -274,6 +304,19 @@ template <std::array order, std::array rs> consteval bool interleaved_() {
   return false;
 }
 
+// The order with the output's indices moved first, keeping relative order.
+template <std::array order, std::array rs> consteval auto outputs_first_() {
+  std::array<char, order.size()> out{};
+  std::size_t n = 0;
+  for (char ch : order)
+    if (std::find(rs.begin(), rs.end(), ch) != rs.end())
+      out[n++] = ch;
+  for (char ch : order)
+    if (std::find(rs.begin(), rs.end(), ch) == rs.end())
+      out[n++] = ch;
+  return out;
+}
+
 // Sum over the indices in `order` into a local, then the product of factors.
 template <typename T, std::array order, std::array... cs>
 constexpr T redsum_(const auto &...xs) {
@@ -294,14 +337,15 @@ constexpr T redsum_(const auto &...xs) {
 // Loop over the indices in `order` until the output is fully indexed, then
 // sum the remaining (summed) indices with redsum_. With add, the result is
 // added to the output instead of overwriting it.
-template <bool add, std::array order, std::array rs, std::array... cs>
+template <typename A, bool add, std::array order, std::array rs,
+          std::array... cs>
 constexpr void sum_(auto &&xr, const auto &...xs) {
   if constexpr (empty_<rs>()) {
     using T = std::remove_cvref_t<decltype(xr)>;
     if constexpr (add)
-      xr += redsum_<T, order, cs...>(xs...);
+      xr = static_cast<T>(static_cast<A>(xr) + redsum_<A, order, cs...>(xs...));
     else
-      xr = redsum_<T, order, cs...>(xs...);
+      xr = static_cast<T>(redsum_<A, order, cs...>(xs...));
   }
 
   /*! NOTE:
@@ -319,7 +363,7 @@ constexpr void sum_(auto &&xr, const auto &...xs) {
     const std::size_t n = size_<c, rs, cs...>(xr, xs...);
 
     for (std::size_t i = 0; i < n; i++)
-      sum_<add, pop_<order>(), redrank_<c, rs>(), redrank_<c, cs>()...>(
+      sum_<A, add, pop_<order>(), redrank_<c, rs>(), redrank_<c, cs>()...>(
           reddim_<c, rs>(xr, i), reddim_<c, cs>(xs, i)...);
   }
 }
@@ -344,12 +388,18 @@ constexpr void run_(auto &&xr, const auto &...xs) {
   constexpr auto order = order_<rs, cs...>(
       {layout_of_<decltype(xr)>(), layout_of_<decltype(xs)>()...});
 
-  if constexpr (interleaved_<order, rs>()) {
+  using T = elem_t<decltype(xr)>;
+  using A = acc_t<T, decltype(xs)...>;
+
+  if constexpr (not interleaved_<order, rs>()) {
+    sum_<A, add, order, rs, cs...>(xr, xs...);
+  } else if constexpr (std::same_as<A, T>) {
     if constexpr (not add)
       zero_<rs>(xr);
-    sum_<true, order, rs, cs...>(xr, xs...);
+    sum_<A, true, order, rs, cs...>(xr, xs...);
   } else {
-    sum_<add, order, rs, cs...>(xr, xs...);
+    // Summing in the output would narrow every term: sum in A instead.
+    sum_<A, add, outputs_first_<order, rs>(), rs, cs...>(xr, xs...);
   }
 }
 

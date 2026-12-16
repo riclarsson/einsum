@@ -117,6 +117,21 @@ void column_major() {
   check::near(got, want);
 }
 
+// With mixed types, the output's old value and the sum are added in their
+// common type, then converted to the output's type once.
+void mixed_types() {
+  // 1 + 0.5 * 4 = 3: no 0.5 is cut to 0 on the way.
+  int n = 1;
+  ein::add<"", "i">(n, vec{0.5, 0.5, 0.5, 0.5});
+  check::near(n, 3);
+
+  // Column-major into an int: the sum is kept in a double, then added.
+  const vec As{0.5, 0.5, 0.5, 0.5};
+  std::vector<int> b{10, 20};
+  ein::add<"i", "ij", "j">(b, clmat(As.data(), 2, 2), vec{1, 1});
+  check::near(b, std::vector<int>{11, 21});
+}
+
 // ein::add is constexpr: this runs at compile time.
 constexpr std::array<double, 2> constexpr_add() {
   const std::array As{1.0, 2.0, 3.0, 4.0};
@@ -134,5 +149,6 @@ int main() {
   matmul();
   gemm();
   column_major();
+  mixed_types();
   return check::result("einadd");
 }

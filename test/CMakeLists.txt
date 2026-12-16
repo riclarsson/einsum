@@ -4,6 +4,7 @@
 foreach(name ein einsum einadd eintra)
   add_executable(${name} ${name}.cpp)
   target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR})
-  target_compile_options(${name} PRIVATE -Wall -Wextra)
+  target_compile_options(${name} PRIVATE -Wall -Wextra -Wconversion
+                                         -Wsign-conversion)
   add_test(NAME ${name} COMMAND ${name})
 endforeach()

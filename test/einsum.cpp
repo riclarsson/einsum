@@ -349,6 +349,41 @@ void value_types() {
   check::near(w, cd{3, -2});
 }
 
+// With mixed types, products are computed and summed in the common type of
+// the output and the inputs, and converted to the output's type once.
+void mixed_types() {
+  // 0.5 * 4 = 2: no 0.5 is cut to 0 on the way.
+  int n{};
+  ein::sum<"", "i">(n, vec{0.5, 0.5, 0.5, 0.5});
+  check::near(n, 2);
+
+  // Each product is 1 in double; converting 1e40 to float first gives inf.
+  float f{};
+  ein::sum<"", "i", "i">(f, vec{1e40, 1e-40}, vec{1e-40, 1e40});
+  check::near(static_cast<double>(f), 2.0);
+
+  // Column-major would normally sum straight into the output; into an int
+  // that cuts every term, so the sum is kept in a double instead.
+  const vec As{0.5, 0.5, 0.5, 0.5};
+  std::vector<int> b(2);
+  ein::sum<"i", "ij", "j">(b, clmat(As.data(), 2, 2), vec{1, 1});
+  check::near(b, std::vector<int>{1, 1});
+
+  // Float inputs into a double output are summed in double.
+  const std::vector<float> g{0.1f, 0.2f, 0.3f};
+  double d{}, want{};
+  ein::sum<"", "i", "i">(d, g, g);
+  for (const float v : g)
+    want += static_cast<double>(v) * static_cast<double>(v);
+  check::near(d, want);
+
+  // A real input into a complex output: (1+i)*2 + (2-i)*3.
+  using cd = std::complex<double>;
+  cd w{};
+  ein::sum<"", "i", "i">(w, std::vector<cd>{{1, 1}, {2, -1}}, vec{2, 3});
+  check::near(w, cd{8, -1});
+}
+
 // The loop order chosen for the operands' layouts, outermost first: the index
 // that is the contiguous dimension of the most operands goes innermost. This
 // uses ein::detail, which is not part of the interface.
@@ -408,5 +443,6 @@ int main() {
   rank3_column_major();
   diagonal_column_major();
   value_types();
+  mixed_types();
   return check::result("einsum");
 }
