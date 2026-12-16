@@ -198,11 +198,15 @@ template <typename T, std::array... cs> constexpr T redsum_(const auto &...xs) {
   }
 }
 
-template <std::array rs, std::array... cs>
+// With add, the result is added to the output instead of overwriting it.
+template <bool add, std::array rs, std::array... cs>
 constexpr void sum_(auto &&xr, const auto &...xs) {
   if constexpr (empty_<rs>()) {
     using T = std::remove_cvref_t<decltype(xr)>;
-    xr = redsum_<T, cs...>(xs...);
+    if constexpr (add)
+      xr += redsum_<T, cs...>(xs...);
+    else
+      xr = redsum_<T, cs...>(xs...);
   }
 
   /*! NOTE:
@@ -220,7 +224,7 @@ constexpr void sum_(auto &&xr, const auto &...xs) {
     const std::size_t n = size_<first_char, rs>(xr);
 
     for (std::size_t i = 0; i < n; i++) {
-      sum_<redrank_<first_char, rs>(), redrank_<first_char, cs>()...>(
+      sum_<add, redrank_<first_char, rs>(), redrank_<first_char, cs>()...>(
           reddim_<first_char, rs>(xr, i), reddim_<first_char, cs>(xs, i)...);
     }
   }
@@ -246,8 +250,17 @@ template <detail::str_ sr, detail::str_... si>
 constexpr void sum(auto &&xr, const auto &...xi)
   requires(sizeof...(si) == sizeof...(xi))
 {
-  detail::sum_<sr.to_array(), si.to_array()...>(std::forward<decltype(xr)>(xr),
-                                                xi...);
+  detail::sum_<false, sr.to_array(), si.to_array()...>(
+      std::forward<decltype(xr)>(xr), xi...);
+}
+
+// As ein::sum, but adds the result to the output: out += in1 * in2 * ...
+template <detail::str_ sr, detail::str_... si>
+constexpr void add(auto &&xr, const auto &...xi)
+  requires(sizeof...(si) == sizeof...(xi))
+{
+  detail::sum_<true, sr.to_array(), si.to_array()...>(
+      std::forward<decltype(xr)>(xr), xi...);
 }
 
 template <detail::str_ sr, detail::str_... si, class Transform>

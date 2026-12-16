@@ -53,6 +53,17 @@ ein::sum<"i", "ij", "j">(b, A, a | std::views::transform([](auto x) {
 ein::sum<"ik", "ij", "jk">(C, A, B);  // C = A * B;
 ```
 
+## Accumulating
+
+`ein::add` takes the same arguments as `ein::sum` but adds to the output instead of overwriting it.
+With a scalar operand (index string `""`) as a factor, this covers BLAS-style `alpha` and `beta`:
+
+```cpp
+ein::add<"ik", "ij", "jk">(C, A, B);             // C += A * B;
+ein::sum<"ij", "", "ij">(C, beta, C);            // C = beta * C;
+ein::add<"ik", "", "ij", "jk">(C, alpha, A, B);  // C += alpha * A * B;
+```
+
 ## Complicated equation
 
 ```cpp
@@ -80,6 +91,7 @@ The `test/` folder holds the tests, which double as examples:
 
 - `test/einsum.cpp` covers `ein::sum`: reductions, element-wise products, matrix products,
   traces and diagonals, outer products, rank-3 contractions, column-major layouts, and more.
+- `test/einadd.cpp` covers `ein::add`, including BLAS-style `alpha` and `beta`.
 - `test/eintra.cpp` covers `ein::tra`.
 - `test/ein.cpp` is a demo that prints its results.
 
