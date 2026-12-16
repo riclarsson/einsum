@@ -151,6 +151,8 @@ The `test/` folder holds the tests, which double as examples:
   traces and diagonals, outer products, rank-3 contractions, column-major layouts, and more.
 - `test/einadd.cpp` covers `ein::add`, including BLAS-style `alpha` and `beta`.
 - `test/eintra.cpp` covers `ein::tra`.
+- `test/einkernel.cpp` covers `ein::sum_kernel` and `ein::uses_kernel`, sending matrix products to BLAS and timing
+  them against the loops.  It is built only when CMake finds a BLAS library.
 - `test/ein.cpp` is a demo that prints its results.
 
 ```sh
@@ -231,7 +233,93 @@ scaling                  current                                remaining
 
 Here `jk,ij->ik` is `ein::sum<"ik", "jk", "ij">(W, B, A)` and `ik,kl->il` is `ein::sum<"il", "ik", "kl">(D, W, C)`.
 
-It is recommended to have a look at the `sum_` internal method if you need optimizations of some common patterns.
-It is quite trivial to add things like matrix-matrix and matrix-vector multiplication routines that use Lapack in there.
+To send common patterns, such as matrix-matrix and matrix-vector multiplication, to routines like BLAS,
+specialize `ein::sum_kernel` (below).
 You can see [my original implementation here](https://github.com/atmtools/arts/blob/main/src/core/matpack/matpack_einsum.h),
 which makes use of such optimizations (and have extended the type system to also support `Eigen3`, among other things).
+
+## Kernels: `ein::sum_kernel`
+
+At each level of its loops, `ein::sum` looks at what is left of the pattern.  When `ein::sum_kernel` is specialized
+for it with `value` set to `true`, the specialization's `operator()` does the rest at runtime in place of the loops.
+`test/einkernel.cpp` sends matrix-vector and matrix-matrix products to BLAS (`dgemv` and `dgemm`) this way.
+
+```cpp
+template <>
+struct ein::sum_kernel<ein::detail::kernel_help<false, "i", "ij", "j">::type_t> {
+  static constexpr bool value = true;
+  static void operator()(auto &&y, double beta, const auto &C, const auto &x) {
+    // y = beta * y + C * x, for instance with dgemv
+  }
+};
+```
+
+`kernel_help<add, out, in...>::type_t` is the same type for every renaming of the indices and every order of the
+inputs, so this specialization also takes `ein::sum<"a", "b", "ab">(y, x, C)`.  A transpose, `"i", "ji", "j"`, is a
+different pattern.  It is also reached inside larger patterns: `ein::sum<"mi", "mij", "mj">` calls it once for each
+`m` when the loops peel `m` first, as they do for row-major operands.
+
+`add` is `false` when the call overwrites its output and `true` when it adds to it: `ein::add`, with or without a
+scale, and `ein::sum` when it has set its output to zero first (see Loop order and in-place use), as it does for
+row-major matrix products.  To catch both, specialize both.
+
+`value` is read directly, so a specialization without it fails to compile.
+
+### The arguments of `operator()`
+
+The kernel is called as `operator()(out, beta, inputs...)`:
+
+- `out` is the output, or what is left of it at that level of the loops.
+- `beta` is in the type the call sums in (see Mixed types): `0` from `ein::sum`, where the output must not be read,
+  `1` from `ein::add`, and the scale from a scaled `ein::add`.
+- `inputs` come in the pattern's canonical order, which is neither the order of the call nor necessarily the order
+  written in the specialization.
+
+The canonical order is found like this: rename the indices `a`, `b`, `c`, ... in the order they first appear,
+output first, and join the index strings with `,`.  Of all the orders of the inputs, the canonical one is the one whose
+joined string sorts first.  As `,` sorts before any letter, scalar inputs (`""`) come first:
+
+| Pattern | Canonical form | `operator()` gets |
+|---|---|---|
+| `"i", "ij", "j"` | `a,ab,b` | `(y, beta, C, x)` |
+| `"i", "j", "ij"` | `a,ab,b` | `(y, beta, C, x)`: the matrix first |
+| `"i", "", "ij", "j"` | `a,,ab,b` | `(y, beta, alpha, C, x)` |
+| `"ik", "ij", "jk"` | `ab,ac,cb` | `(C, beta, A, B)` |
+
+`kernel_help<add, out, in...>::perm` gives the order: the kernel's `k`-th input is input `perm[k]` of the pattern as
+written.  So write the specialization's pattern in canonical order and check that `perm` is `{0, 1, ...}`;
+then `operator()` takes the inputs in the order written:
+
+```cpp
+static_assert(ein::detail::kernel_help<false, "i", "ij", "j">::perm == std::array<std::size_t, 2>{0, 1});
+static_assert(ein::detail::kernel_help<false, "i", "j", "ij">::perm == std::array<std::size_t, 2>{1, 0});
+```
+
+Inputs with the same role, such as the two inputs of `"i", "i", "i"`, keep the order of the call, so `operator()`
+must take their types in either order.
+
+### What `operator()` must accept
+
+- The operands as they are at that level: what the call was given (a `std::vector`, a `std::mdspan`, a value) when
+  the kernel takes the whole pattern, or `std::submdspan`s of it deeper in the loops, with whatever layout
+  (`std::layout_right`, `std::layout_left`, padded or strided) and element type the call has.  Constrain `operator()`
+  to what it handles: a call that reaches the pattern with anything else fails to compile.
+- The kernel only runs at runtime.  In a constant evaluation the loops run, as routines like BLAS are not `constexpr`.
+- What `operator()` returns is ignored.
+- Patterns with an empty output, such as the dot product `"", "i", "i"`, never reach a kernel.
+
+A specialization must be declared before the first call that reaches its pattern, in every file.  Otherwise the
+same call does different things in different files.  Put the specializations in a header that includes `ein.h`,
+and include that header instead.
+
+## Checking for a kernel: `ein::uses_kernel`
+
+```cpp
+static_assert(ein::uses_kernel<false, "mi", "mij", "mj">());
+```
+
+`ein::uses_kernel<add, out, in...>()` is `true` when a specialization with that `add` takes the pattern itself, or what
+is left of it once the loops have peeled some set of its indices.  It does not see the operands, so it tells
+whether a kernel can be reached, not that a call reaches it: which indices the loops peel first follows the operands'
+layouts, so with column-major operands the loops above peel `m` last and never call the kernel for `"i", "ij", "j"`.
+Give the `add` that the call reaches the kernel with (see above).
