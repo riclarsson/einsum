@@ -20,6 +20,9 @@ template <std::size_t N> struct str_ {
   consteval str_(const char (&in)[N]) { stdr::copy_n(in, N, str); }
   char str[N];
 
+  //! The number of indices.
+  static consteval std::size_t size() { return N - 1; }
+
   //! The index characters, without the trailing '\0'.
   consteval std::array<char, N - 1> to_array() const {
     std::array<char, N - 1> out{};
@@ -220,6 +223,42 @@ template <typename T, typename... X> consteval auto acc_() {
 template <typename T, typename... X>
 using acc_t = typename decltype(acc_<T, X...>())::type;
 
+//! Whether X is a std::mdspan.
+template <typename X> constexpr bool is_mdspan_ = false;
+template <typename T, typename E, typename L, typename A>
+constexpr bool is_mdspan_<std::mdspan<T, E, L, A>> = true;
+
+//! A std::mdspan of rank r.
+template <typename X, std::size_t r>
+concept mdspan_ =
+    is_mdspan_<std::remove_cvref_t<X>> and std::remove_cvref_t<X>::rank() == r;
+
+//! An operand for an index string of length r: a value that is not a range
+//! for r == 0, a random-access range for r == 1, or an mdspan of rank r.
+template <typename X, std::size_t r>
+concept input_ =
+    (r == 0 and not stdr::range<X> and
+     not is_mdspan_<std::remove_cvref_t<X>>) or
+    (r == 1 and stdr::random_access_range<X>) or (r > 0 and mdspan_<X, r>);
+
+//! The type an element of an operand is assigned through.
+template <typename X> consteval auto ref_() {
+  using U = std::remove_cvref_t<X>;
+  if constexpr (is_mdspan_<U>)
+    return std::type_identity<typename U::reference>{};
+  else if constexpr (stdr::range<X>)
+    return std::type_identity<stdr::range_reference_t<X>>{};
+  else
+    return std::type_identity<X>{};
+}
+
+//! Helper wrapping ref_() to get the type directly.
+template <typename X> using ref_t = typename decltype(ref_<X>())::type;
+
+//! An input_ whose elements can be assigned.
+template <typename X, std::size_t r>
+concept output_ = input_<X, r> and std::is_assignable_v<ref_t<X>, elem_t<X>>;
+
 //! Which end of an operand's index string is contiguous in memory.
 enum class layout_ : char { right, left, unknown };
 
@@ -337,15 +376,17 @@ template <std::array order, std::array rs> consteval auto outputs_first_() {
 template <typename T, std::array order, std::array... cs>
 constexpr T redsum_(const auto &...xs) {
   if constexpr (empty_<order>()) {
-    return (... * static_cast<T>(xs));
+    // Small integers multiply and add as int: cast back explicitly.
+    return static_cast<T>((... * static_cast<T>(xs)));
   } else {
     constexpr char c = order[0];
     const std::size_t n = size_<c, cs...>(xs...);
 
     T sum{};
     for (std::size_t i = 0; i < n; ++i)
-      sum += redsum_<T, pop_<order>(), redrank_<c, cs>()...>(
-          reddim_<c, cs>(xs, i)...);
+      sum =
+          static_cast<T>(sum + redsum_<T, pop_<order>(), redrank_<c, cs>()...>(
+                                   reddim_<c, cs>(xs, i)...));
     return sum;
   }
 }
@@ -421,7 +462,7 @@ constexpr void run_(auto &&xr, const auto &...xs) {
 template <std::array rs, std::array... cs, class Transform>
 constexpr void tra_(auto &&xr, Transform &f, const auto &...xs) {
   if constexpr (empty_<rs>()) {
-    xr = f(xs...);
+    xr = static_cast<std::remove_cvref_t<decltype(xr)>>(f(xs...));
   } else if constexpr (constexpr char first_char = char_<rs>();
                        first_char != '\0') {
     const std::size_t n = size_<first_char, rs>(xr);
@@ -437,7 +478,9 @@ constexpr void tra_(auto &&xr, Transform &f, const auto &...xs) {
 //! Store in xr the product of the inputs, summed over indices xr lacks.
 template <detail::str_ sr, detail::str_... si>
 constexpr void sum(auto &&xr, const auto &...xi)
-  requires(sizeof...(si) == sizeof...(xi))
+  requires(sizeof...(si) == sizeof...(xi) and
+           detail::output_<decltype(xr), sr.size()> and
+           (detail::input_<decltype(xi), si.size()> and ...))
 {
   detail::run_<false, sr.to_array(), si.to_array()...>(
       std::forward<decltype(xr)>(xr), xi...);
@@ -447,7 +490,8 @@ constexpr void sum(auto &&xr, const auto &...xi)
 //! auto x = ein::sum<double, "i", "i">(a, b);
 template <typename T, detail::str_... si>
 constexpr T sum(const auto &...xi)
-  requires(sizeof...(si) == sizeof...(xi))
+  requires(sizeof...(si) == sizeof...(xi) and
+           (detail::input_<decltype(xi), si.size()> and ...))
 {
   T x{};
   detail::run_<false, std::array<char, 0>{}, si.to_array()...>(x, xi...);
@@ -457,7 +501,9 @@ constexpr T sum(const auto &...xi)
 //! As ein::sum, but adds the result to the output: out += in1 * in2 * ...
 template <detail::str_ sr, detail::str_... si>
 constexpr void add(auto &&xr, const auto &...xi)
-  requires(sizeof...(si) == sizeof...(xi))
+  requires(sizeof...(si) == sizeof...(xi) and
+           detail::output_<decltype(xr), sr.size()> and
+           (detail::input_<decltype(xi), si.size()> and ...))
 {
   detail::run_<true, sr.to_array(), si.to_array()...>(
       std::forward<decltype(xr)>(xr), xi...);
@@ -466,9 +512,12 @@ constexpr void add(auto &&xr, const auto &...xi)
 //! Store in each element of xr the result of f on what is left of the inputs.
 template <detail::str_ sr, detail::str_... si, class Transform>
 constexpr void tra(auto &&xr, Transform f, const auto &...xi)
-  requires(sizeof...(si) == sizeof...(xi))
+  requires(sizeof...(si) == sizeof...(xi) and
+           detail::output_<decltype(xr), sr.size()> and
+           (detail::input_<decltype(xi), si.size()> and ...))
 {
   detail::tra_<sr.to_array(), si.to_array()...>(std::forward<decltype(xr)>(xr),
                                                 f, xi...);
 }
+
 } // namespace ein

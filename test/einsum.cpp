@@ -15,6 +15,7 @@
 #include <complex>
 #include <concepts>
 #include <cstddef>
+#include <list>
 #include <mdspan>
 #include <ranges>
 #include <vector>
@@ -452,6 +453,21 @@ constexpr std::array<double, 2> constexpr_matvec() {
 static_assert(constexpr_matvec() == std::array{21.0, 43.0});
 static_assert(ein::sum<double, "i", "i">(std::array{1.0, 2.0},
                                          std::array{3.0, 4.0}) == 11.0);
+
+// Operands that do not fit their index strings fail the call's constraints,
+// with a message naming the operand, not an error deep inside ein::sum.
+template <ein::detail::str_ sr, ein::detail::str_ si, class R, class X>
+concept sums = requires(R &r, const X &x) { ein::sum<sr, si>(r, x); };
+
+static_assert(sums<"i", "i", vec, vec>);
+static_assert(sums<"ij", "ij", mat, cmat>);
+static_assert(sums<"", "ij", double, cmat>);
+static_assert(not sums<"i", "ij", vec, vec>);      // a vector has one index
+static_assert(not sums<"i", "i", vec, cmat>);      // a matrix has two
+static_assert(not sums<"", "", double, vec>);      // "" is a value, not a range
+static_assert(not sums<"i", "i", const vec, vec>); // a const output
+static_assert(not sums<"ij", "ij", cmat, cmat>);   // const elements
+static_assert(not sums<"i", "i", vec, std::list<double>>); // no random access
 } // namespace
 
 int main() {
