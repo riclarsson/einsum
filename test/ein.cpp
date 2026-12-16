@@ -31,17 +31,18 @@ void test_sum() {
   std::println("a .^ 4         = {}", b);
 
   std::println("You can use ranges to transform results partially:");
-  ein::sum<"i", "i", "i">(
-      b, a, a | stdv::transform([](double x) { return std::exp(-x); }));
+  ein::sum<"i", "i", "i">(b, a, a | stdv::transform([](double x) { return std::exp(-x); }));
   std::println("a .* exp(-a)   = {}", b);
 
   std::print("Importantly, you can deal with 'tensors':");
-  std::mdspan<const double, std::dextents<std::size_t, 2>> A(a.data(),
-                                                             std::array{2, 2});
+  std::mdspan<const double, std::dextents<std::size_t, 2>> A(a.data(), std::array{2, 2});
   std::println(R"(
 A              = [[{}, {}],
                   [{}, {}]])",
-               A[0, 0], A[0, 1], A[1, 0], A[1, 1]);
+               A[0, 0],
+               A[0, 1],
+               A[1, 0],
+               A[1, 1]);
   const std::vector<double> B{3, -2};
   std::println("B              = {}^T", B);
 
@@ -72,8 +73,7 @@ void test_tra() {
       v,
       [](const auto &x) {
         double v{};
-        for (const auto &xi : x)
-          v += xi;
+        for (const auto &xi : x) v += xi;
         return v;
       },
       a);
@@ -84,8 +84,7 @@ void test_tra() {
       v,
       [](const auto &x) {
         double v{1.0};
-        for (const auto &xi : x)
-          v *= xi;
+        for (const auto &xi : x) v *= xi;
         return v;
       },
       a);
@@ -96,11 +95,11 @@ void test_tra() {
       v,
       [](const auto &x, const auto &y) {
         double v{};
-        for (const auto &[xi, yi] : stdv::zip(x, y))
-          v += xi * yi;
+        for (const auto &[xi, yi] : stdv::zip(x, y)) v += xi * yi;
         return v;
       },
-      a, a);
+      a,
+      a);
   std::println("sum(dot(a, a)) = {}", v);
 
   v = 1.0;
@@ -108,11 +107,11 @@ void test_tra() {
       v,
       [](const auto &x, const auto &y) {
         double v{1.0};
-        for (const auto &[xi, yi] : stdv::zip(x, y))
-          v *= xi * yi;
+        for (const auto &[xi, yi] : stdv::zip(x, y)) v *= xi * yi;
         return v;
       },
-      a, a);
+      a,
+      a);
   std::println("gam(dot(a, a)) = {}", v);
 
   v = 0.0;
@@ -120,18 +119,19 @@ void test_tra() {
       v,
       [](const auto &x) {
         double v{};
-        for (const auto &xi : x)
-          v += xi * xi;
+        for (const auto &xi : x) v += xi * xi;
         return std::sqrt(v);
       },
       a);
   std::println("hypot(a)       = {}", v);
 
-  std::mdspan<const double, std::dextents<std::size_t, 2>> A(a.data(),
-                                                             std::array{2, 2});
+  std::mdspan<const double, std::dextents<std::size_t, 2>> A(a.data(), std::array{2, 2});
   std::println(R"(A              = [[{}, {}],
                   [{}, {}]])",
-               A[0, 0], A[0, 1], A[1, 0], A[1, 1]);
+               A[0, 0],
+               A[0, 1],
+               A[1, 0],
+               A[1, 1]);
   const std::vector<double> B{3, -2};
   std::println("B              = {}^T", B);
 
@@ -141,14 +141,14 @@ void test_tra() {
       [](const auto &x, const auto &y) {
         // x is the row A[i, :] as a rank-1 std::mdspan, so index it.
         double v{};
-        for (std::size_t j = 0; j < x.extent(0); ++j)
-          v += x[j] * y[j];
+        for (std::size_t j = 0; j < x.extent(0); ++j) v += x[j] * y[j];
         return v;
       },
-      A, B);
+      A,
+      B);
   std::println("A * B          = {}", C);
 }
-} // namespace
+}  // namespace
 
 int main() {
   std::println("EIN::SUM tests");

@@ -7,41 +7,37 @@
 // ein::add<"out", "in1", ...>(out, b, in1, ...) also scales the output first:
 //   out[out-indices] = b * out[out-indices] + sum ...
 
-#include "ein.h"
-
-#include "check.h"
-
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <mdspan>
 #include <vector>
 
+#include "check.h"
+#include "ein.h"
+
 namespace {
-using vec = std::vector<double>;
-using mat = std::mdspan<double, std::dextents<std::size_t, 2>>;
-using cmat = std::mdspan<const double, std::dextents<std::size_t, 2>>;
-using lmat = std::mdspan<double, std::dextents<std::size_t, 2>,
-                         std::layout_left>; // column-major
-using clmat =
-    std::mdspan<const double, std::dextents<std::size_t, 2>, std::layout_left>;
+using vec   = std::vector<double>;
+using mat   = std::mdspan<double, std::dextents<std::size_t, 2>>;
+using cmat  = std::mdspan<const double, std::dextents<std::size_t, 2>>;
+using lmat  = std::mdspan<double, std::dextents<std::size_t, 2>,
+                          std::layout_left>;  // column-major
+using clmat = std::mdspan<const double, std::dextents<std::size_t, 2>, std::layout_left>;
 
 // Deterministic data with no symmetry, so mixed-up indices change the result.
 vec data(std::size_t n, double seed) {
   vec v(n);
-  for (std::size_t i = 0; i < n; ++i)
-    v[i] = std::cos(seed + 0.7 * static_cast<double>(i));
+  for (std::size_t i = 0; i < n; ++i) v[i] = std::cos(seed + 0.7 * static_cast<double>(i));
   return v;
 }
 
 // A B by plain loops, stored row by row.
 vec product(const auto &A, const auto &B) {
-  vec ABs(A.extent(0) * B.extent(1));
+  vec       ABs(A.extent(0) * B.extent(1));
   const mat AB(ABs.data(), A.extent(0), B.extent(1));
   for (std::size_t i = 0; i < A.extent(0); ++i)
     for (std::size_t j = 0; j < A.extent(1); ++j)
-      for (std::size_t k = 0; k < B.extent(1); ++k)
-        AB[i, k] += A[i, j] * B[j, k];
+      for (std::size_t k = 0; k < B.extent(1); ++k) AB[i, k] += A[i, j] * B[j, k];
   return ABs;
 }
 
@@ -70,31 +66,29 @@ void diagonal() {
 // C_ik += sum_j A_ij B_jk with non-square shapes.
 void matmul() {
   constexpr std::size_t m = 2, p = 3, n = 4;
-  const vec As = data(m * p, 0.2), Bs = data(p * n, 0.9);
-  const cmat A(As.data(), m, p), B(Bs.data(), p, n);
-  const vec C0 = data(m * n, 3.3), AB = product(A, B);
+  const vec             As = data(m * p, 0.2), Bs = data(p * n, 0.9);
+  const cmat            A(As.data(), m, p), B(Bs.data(), p, n);
+  const vec             C0 = data(m * n, 3.3), AB = product(A, B);
 
   vec Cs = C0, want(m * n);
   ein::add<"ik", "ij", "jk">(mat(Cs.data(), m, n), A, B);
-  for (std::size_t i = 0; i < m * n; ++i)
-    want[i] = C0[i] + AB[i];
+  for (std::size_t i = 0; i < m * n; ++i) want[i] = C0[i] + AB[i];
   check::near(Cs, want);
 }
 
 // The BLAS gemm C = alpha A B + beta C, as a scaling followed by an add.
 void gemm() {
   constexpr std::size_t m = 2, p = 3, n = 4;
-  const vec As = data(m * p, 0.2), Bs = data(p * n, 0.9);
-  const cmat A(As.data(), m, p), B(Bs.data(), p, n);
-  const vec C0 = data(m * n, 3.3), AB = product(A, B);
-  constexpr double alpha = 2.0, beta = -0.5;
+  const vec             As = data(m * p, 0.2), Bs = data(p * n, 0.9);
+  const cmat            A(As.data(), m, p), B(Bs.data(), p, n);
+  const vec             C0 = data(m * n, 3.3), AB = product(A, B);
+  constexpr double      alpha = 2.0, beta = -0.5;
 
-  vec Cs = C0, want(m * n);
+  vec       Cs = C0, want(m * n);
   const mat C(Cs.data(), m, n);
-  ein::sum<"ij", "", "ij">(C, beta, C);           // C = beta C
-  ein::add<"ik", "", "ij", "jk">(C, alpha, A, B); // C += alpha A B
-  for (std::size_t i = 0; i < m * n; ++i)
-    want[i] = alpha * AB[i] + beta * C0[i];
+  ein::sum<"ij", "", "ij">(C, beta, C);            // C = beta C
+  ein::add<"ik", "", "ij", "jk">(C, alpha, A, B);  // C += alpha A B
+  for (std::size_t i = 0; i < m * n; ++i) want[i] = alpha * AB[i] + beta * C0[i];
   check::near(Cs, want);
 }
 
@@ -102,21 +96,19 @@ void gemm() {
 // the output's old values must still be kept.
 void column_major() {
   constexpr std::size_t m = 2, p = 3, n = 4;
-  const vec As = data(m * p, 0.2), Bs = data(p * n, 0.9);
-  const clmat A(As.data(), m, p), B(Bs.data(), p, n);
-  const vec AB = product(A, B);
+  const vec             As = data(m * p, 0.2), Bs = data(p * n, 0.9);
+  const clmat           A(As.data(), m, p), B(Bs.data(), p, n);
+  const vec             AB = product(A, B);
 
-  vec Cs = data(m * n, 3.3), want(m * n);
+  vec        Cs = data(m * n, 3.3), want(m * n);
   const lmat C(Cs.data(), m, n);
   for (std::size_t i = 0; i < m; ++i)
-    for (std::size_t k = 0; k < n; ++k)
-      want[i * n + k] = C[i, k] + AB[i * n + k];
+    for (std::size_t k = 0; k < n; ++k) want[i * n + k] = C[i, k] + AB[i * n + k];
 
   ein::add<"ik", "ij", "jk">(C, A, B);
   vec got;
   for (std::size_t i = 0; i < m; ++i)
-    for (std::size_t k = 0; k < n; ++k)
-      got.push_back(C[i, k]);
+    for (std::size_t k = 0; k < n; ++k) got.push_back(C[i, k]);
   check::near(got, want);
 }
 
@@ -129,7 +121,7 @@ void mixed_types() {
   check::near(n, 3);
 
   // Column-major into an int: the sum is kept in a double, then added.
-  const vec As{0.5, 0.5, 0.5, 0.5};
+  const vec        As{0.5, 0.5, 0.5, 0.5};
   std::vector<int> b{10, 20};
   ein::add<"i", "ij", "j">(b, clmat(As.data(), 2, 2), vec{1, 1});
   check::near(b, std::vector<int>{11, 21});
@@ -139,7 +131,7 @@ void mixed_types() {
 constexpr std::array<double, 2> constexpr_add() {
   const std::array As{1.0, 2.0, 3.0, 4.0};
   const std::array x{1.0, 10.0};
-  std::array b{100.0, 200.0};
+  std::array       b{100.0, 200.0};
   ein::add<"i", "ij", "j">(b, std::mdspan(As.data(), 2, 2), x);
   return b;
 }
@@ -151,16 +143,15 @@ static_assert(constexpr_add() == std::array{121.0, 243.0});
 // added to in the same pass.
 void scaled_gemv() {
   constexpr std::size_t m = 2, n = 3;
-  const vec Cs = data(m * n, 0.4), x = data(n, 1.1), y0 = data(m, 2.5);
-  const cmat C(Cs.data(), m, n);
-  constexpr double alpha = 2.0, beta = -0.5;
+  const vec             Cs = data(m * n, 0.4), x = data(n, 1.1), y0 = data(m, 2.5);
+  const cmat            C(Cs.data(), m, n);
+  constexpr double      alpha = 2.0, beta = -0.5;
 
   vec y = y0, want(m);
   ein::add<"i", "", "ij", "j">(y, beta, alpha, C, x);
   for (std::size_t i = 0; i < m; ++i) {
     want[i] = beta * y0[i];
-    for (std::size_t j = 0; j < n; ++j)
-      want[i] += alpha * C[i, j] * x[j];
+    for (std::size_t j = 0; j < n; ++j) want[i] += alpha * C[i, j] * x[j];
   }
   check::near(y, want);
 
@@ -169,8 +160,7 @@ void scaled_gemv() {
   ein::add<"i", "ij", "j">(y, beta, C, x);
   for (std::size_t i = 0; i < m; ++i) {
     want[i] = beta * y0[i];
-    for (std::size_t j = 0; j < n; ++j)
-      want[i] += C[i, j] * x[j];
+    for (std::size_t j = 0; j < n; ++j) want[i] += C[i, j] * x[j];
   }
   check::near(y, want);
 }
@@ -180,15 +170,14 @@ void scaled_gemv() {
 // before the products are added.
 void scaled_gemm() {
   constexpr std::size_t m = 2, p = 3, n = 4;
-  const vec As = data(m * p, 0.2), Bs = data(p * n, 0.9);
-  const cmat A(As.data(), m, p), B(Bs.data(), p, n);
-  const vec C0 = data(m * n, 3.3), AB = product(A, B);
-  constexpr double alpha = 2.0, beta = -0.5;
+  const vec             As = data(m * p, 0.2), Bs = data(p * n, 0.9);
+  const cmat            A(As.data(), m, p), B(Bs.data(), p, n);
+  const vec             C0 = data(m * n, 3.3), AB = product(A, B);
+  constexpr double      alpha = 2.0, beta = -0.5;
 
   vec Cs = C0, want(m * n);
   ein::add<"ik", "", "ij", "jk">(mat(Cs.data(), m, n), beta, alpha, A, B);
-  for (std::size_t i = 0; i < m * n; ++i)
-    want[i] = alpha * AB[i] + beta * C0[i];
+  for (std::size_t i = 0; i < m * n; ++i) want[i] = alpha * AB[i] + beta * C0[i];
   check::near(Cs, want);
 }
 
@@ -201,7 +190,7 @@ void scaled_mixed_types() {
   check::near(n, 1);
 
   // Column-major into an int: 0.5 * 10 + 1 = 6 and 0.5 * 20 + 1 = 11.
-  const vec As{0.5, 0.5, 0.5, 0.5};
+  const vec        As{0.5, 0.5, 0.5, 0.5};
   std::vector<int> b{10, 20};
   ein::add<"i", "ij", "j">(b, 0.5, clmat(As.data(), 2, 2), vec{1, 1});
   check::near(b, std::vector<int>{6, 11});
@@ -211,7 +200,7 @@ void scaled_mixed_types() {
 constexpr std::array<double, 2> constexpr_scaled_add() {
   const std::array As{1.0, 2.0, 3.0, 4.0};
   const std::array x{1.0, 10.0};
-  std::array b{100.0, 200.0};
+  std::array       b{100.0, 200.0};
   ein::add<"i", "ij", "j">(b, 0.5, std::mdspan(As.data(), 2, 2), x);
   return b;
 }
@@ -219,11 +208,10 @@ static_assert(constexpr_scaled_add() == std::array{71.0, 143.0});
 
 // The scale must be a value: a range in its place fails the constraints.
 template <class R, class B, class X>
-concept scales =
-    requires(R &r, const B &b, const X &x) { ein::add<"i", "i">(r, b, x); };
+concept scales = requires(R &r, const B &b, const X &x) { ein::add<"i", "i">(r, b, x); };
 static_assert(scales<vec, double, vec>);
 static_assert(not scales<vec, vec, vec>);
-} // namespace
+}  // namespace
 
 int main() {
   keeps_output();

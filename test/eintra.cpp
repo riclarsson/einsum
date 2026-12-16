@@ -10,10 +10,6 @@
 // As for ein::sum, the loops follow the layouts, and the inputs must be
 // written in canonical order: f takes them in that order.
 
-#include "ein.h"
-
-#include "check.h"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -22,23 +18,25 @@
 #include <numbers>
 #include <vector>
 
+#include "check.h"
+#include "ein.h"
+
 namespace {
-using vec = std::vector<double>;
-using mat = std::mdspan<double, std::dextents<std::size_t, 2>>;
+using vec  = std::vector<double>;
+using mat  = std::mdspan<double, std::dextents<std::size_t, 2>>;
 using cmat = std::mdspan<const double, std::dextents<std::size_t, 2>>;
 
 // Largest value of a rank-1 std::mdspan.
 constexpr double max_of(const auto &v) {
   double m = v[0];
-  for (std::size_t i = 1; i < v.extent(0); ++i)
-    m = std::max(m, v[i]);
+  for (std::size_t i = 1; i < v.extent(0); ++i) m = std::max(m, v[i]);
   return m;
 }
 
 // With an empty output, f is called once with the whole operands.
 void whole_operands() {
   const vec a{3, 1, 4, 1, 5};
-  double x{};
+  double    x{};
 
   ein::tra<"", "i">(x, [](const vec &v) { return std::ranges::max(v); }, a);
   check::near(x, 5.0);
@@ -46,19 +44,17 @@ void whole_operands() {
 
 // With every index in the output, f maps one element at a time.
 void elementwise_map() {
-  const vec As{0, 1, 2, 3};
-  vec Bs(4);
+  const vec        As{0, 1, 2, 3};
+  vec              Bs(4);
   constexpr double e = std::numbers::e;
 
-  ein::tra<"ij", "ij">(
-      mat(Bs.data(), 2, 2), [](double v) { return std::exp(v); },
-      cmat(As.data(), 2, 2));
+  ein::tra<"ij", "ij">(mat(Bs.data(), 2, 2), [](double v) { return std::exp(v); }, cmat(As.data(), 2, 2));
   check::near(Bs, vec{1, e, e * e, e * e * e});
 }
 
 // f gets a row or a column, depending on which index the output keeps.
 void row_and_column() {
-  const vec As{1, 5, 2, 7, 3, 4}; // [[1, 5, 2], [7, 3, 4]]
+  const vec  As{1, 5, 2, 7, 3, 4};  // [[1, 5, 2], [7, 3, 4]]
   const cmat A(As.data(), 2, 3);
 
   vec row_max(2);
@@ -75,17 +71,17 @@ void row_and_column() {
 void whole_and_sliced() {
   const vec As{1, 5, 2, 7, 3, 4};
   const vec x{2, 1, -1};
-  vec c(2);
+  vec       c(2);
 
   ein::tra<"i", "ij", "j">(
       c,
       [](const auto &row, const vec &w) {
         double m = row[0] * w[0];
-        for (std::size_t j = 1; j < row.extent(0); ++j)
-          m = std::max(m, row[j] * w[j]);
+        for (std::size_t j = 1; j < row.extent(0); ++j) m = std::max(m, row[j] * w[j]);
         return m;
       },
-      cmat(As.data(), 2, 3), x);
+      cmat(As.data(), 2, 3),
+      x);
   check::near(c, vec{5, 14});
 }
 
@@ -93,8 +89,8 @@ void whole_and_sliced() {
 // c_i = a_i * sum_j A_ji + b_i / sum_j A_ji.
 void nested_sum() {
   const vec a{1, 2}, b{3, 4};
-  const vec As{1, 2, 3, 4}; // column sums: 4, 6
-  vec c(2);
+  const vec As{1, 2, 3, 4};  // column sums: 4, 6
+  vec       c(2);
 
   ein::tra<"i", "i", "i", "ji">(
       c,
@@ -103,7 +99,9 @@ void nested_sum() {
         ein::sum<"", "j">(s, column);
         return ai * s + bi / s;
       },
-      a, b, cmat(As.data(), 2, 2));
+      a,
+      b,
+      cmat(As.data(), 2, 2));
   check::near(c, vec{1 * 4 + 3.0 / 4, 2 * 6 + 4.0 / 6});
 }
 
@@ -119,10 +117,9 @@ void stateful_transform() {
 // The loops follow the output's layout, as for ein::sum, so f is called in
 // the order the elements lie in memory, row-major or column-major.
 void layout_order() {
-  using lmat =
-      std::mdspan<double, std::dextents<std::size_t, 2>, std::layout_left>;
+  using lmat       = std::mdspan<double, std::dextents<std::size_t, 2>, std::layout_left>;
   const auto count = [n = 0](double) mutable { return ++n; };
-  vec Bs(6);
+  vec        Bs(6);
 
   ein::tra<"ij", "">(mat(Bs.data(), 2, 3), count, 0.0);
   check::near(Bs, vec{1, 2, 3, 4, 5, 6});
@@ -133,15 +130,13 @@ void layout_order() {
 
 // ein::tra is constexpr: this runs at compile time.
 constexpr std::array<double, 2> constexpr_row_max() {
-  const std::array As{1.0, 5.0, 2.0, 7.0, 3.0, 4.0};
+  const std::array      As{1.0, 5.0, 2.0, 7.0, 3.0, 4.0};
   std::array<double, 2> b{};
-  ein::tra<"i", "ij">(
-      b, [](const auto &row) { return max_of(row); },
-      std::mdspan(As.data(), 2, 3));
+  ein::tra<"i", "ij">(b, [](const auto &row) { return max_of(row); }, std::mdspan(As.data(), 2, 3));
   return b;
 }
 static_assert(constexpr_row_max() == std::array{5.0, 7.0});
-} // namespace
+}  // namespace
 
 int main() {
   whole_operands();
