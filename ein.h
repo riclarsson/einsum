@@ -427,6 +427,17 @@ constexpr void sum(auto &&xr, const auto &...xi)
       std::forward<decltype(xr)>(xr), xi...);
 }
 
+// As ein::sum with an empty output string, but returns the result as a T:
+// auto x = ein::sum<double, "i", "i">(a, b);
+template <typename T, detail::str_... si>
+constexpr T sum(const auto &...xi)
+  requires(sizeof...(si) == sizeof...(xi))
+{
+  T x{};
+  detail::run_<false, std::array<char, 0>{}, si.to_array()...>(x, xi...);
+  return x;
+}
+
 // As ein::sum, but adds the result to the output: out += in1 * in2 * ...
 template <detail::str_ sr, detail::str_... si>
 constexpr void add(auto &&xr, const auto &...xi)

@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <concepts>
 #include <cstddef>
 #include <mdspan>
 #include <ranges>
@@ -76,6 +77,32 @@ void reductions() {
 
   ein::sum<"", "i", "i", "i">(x, a, a, a);
   check::near(x, 100.0);
+}
+
+// With a type in place of the output string, the result is returned as that
+// type. As with an output argument of that type, the sum runs in the common
+// type of it and the inputs, and is converted once at the end.
+void returned_scalar() {
+  const vec a{1, 2, 3, 4};
+  check::near(ein::sum<double, "i">(a), 10.0);
+  check::near(ein::sum<double, "i", "i">(a, a), 30.0);
+
+  const vec As{1, 2, 3, 4};
+  check::near(ein::sum<double, "ii">(cmat(As.data(), 2, 2)), 5.0); // trace
+
+  // Four 0.5s are summed in double and converted once: 2, not 0.
+  const auto n = ein::sum<int, "i">(vec{0.5, 0.5, 0.5, 0.5});
+  static_assert(std::same_as<decltype(n), const int>);
+  check::near(n, 2);
+
+  const auto f = ein::sum<float, "i", "i">(a, a);
+  static_assert(std::same_as<decltype(f), const float>);
+  check::near(static_cast<double>(f), 30.0);
+
+  using cd = std::complex<double>;
+  check::near(ein::sum<cd, "i">(a), cd{10, 0});
+  const std::vector<cd> z{{1, 1}, {2, -1}};
+  check::near(ein::sum<cd, "i", "i">(z, z), cd{3, -2});
 }
 
 // With the index in the output, nothing is summed: element-wise operations.
@@ -423,10 +450,13 @@ constexpr std::array<double, 2> constexpr_matvec() {
   return b;
 }
 static_assert(constexpr_matvec() == std::array{21.0, 43.0});
+static_assert(ein::sum<double, "i", "i">(std::array{1.0, 2.0},
+                                         std::array{3.0, 4.0}) == 11.0);
 } // namespace
 
 int main() {
   reductions();
+  returned_scalar();
   elementwise();
   scalar_operand();
   range_views();

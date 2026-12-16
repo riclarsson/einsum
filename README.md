@@ -9,7 +9,8 @@ The header requires C++26 or later.  The required features are an implementation
 
 There are multiple ways to use this library.  Below are some examples ranging from trivial to useful.
 In all these examples, `x` is a `double`, `a` and `b` and `c` are `std::vector<double>`,
-and `A` and `B` and `C` are `std::mdspan` of a `double` with rank 2.
+`A` and `B` and `C` are `std::mdspan` of a `double` with rank 2,
+and `S` and `T` and `U` are `std::mdspan` of a `double` with rank 3.
 
 Note that the size and shapes of the sized parameters are set before the call to the methods.
 
@@ -17,6 +18,12 @@ Note that the size and shapes of the sized parameters are set before the call to
 
 ```cpp
 ein::sum<"", "i">(x, a);  // x is sum(a)
+```
+
+With a type in place of the output string, the result is returned as that type:
+
+```cpp
+auto x = ein::sum<double, "i", "i">(a, b);  // x is the dot product of a and b
 ```
 
 ## Copying
@@ -51,6 +58,15 @@ ein::sum<"i", "ij", "j">(b, A, a | std::views::transform([](auto x) {
 
 ```cpp
 ein::sum<"ik", "ij", "jk">(C, A, B);  // C = A * B;
+```
+
+## Tensors
+
+Any rank works the same way: one index letter per dimension.
+
+```cpp
+ein::sum<"bik", "bij", "bjk">(U, S, T);  // U[b] = S[b] * T[b], a matrix product for each b
+ein::sum<"il", "ijk", "jkl">(C, S, T);   // C[i, l] = sum over j and k of S[i, j, k] * T[j, k, l]
 ```
 
 ## Accumulating
