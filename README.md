@@ -91,6 +91,18 @@ auto n = ein::sum<int, "i">(std::vector{0.5, 0.5, 0.5, 0.5});  // n is 2: summed
 
 Complex inputs into a real output do not compile, so an imaginary part is never dropped silently.
 
+## What an operand can be
+
+Each operand must fit its index string:
+
+- `""`: a value, such as a `double` or a `std::complex<double>`, that is not a range or a `std::mdspan`.
+- One index, such as `"i"`: a random-access range, such as a `std::vector` or a view of one, or a `std::mdspan` of rank 1.
+- More indices: a `std::mdspan` with that many dimensions.
+
+The output must also be writable: not `const`, and not a range or `std::mdspan` of `const` elements.
+`ein::sum`, `ein::add` and `ein::tra` check this in their constraints, so a call that breaks it fails to compile
+at the call, and the error says whether an input or the output failed, with the types and index strings involved.
+
 ## Loop order and in-place use
 
 `ein::sum` and `ein::add` choose the loop order at compile time from the `std::mdspan` layouts
@@ -181,6 +193,37 @@ The second limitation is that the `numpy` approach allows `...` notation to indi
 The C++ header requires the indices for all dimensions to be set.
 
 # How to optimize
+
+`ein::sum` runs one loop nest over every index, so a product of three or more operands can cost far more than
+the same product done in steps.  For n×n matrices, `ein::sum<"il", "ij", "jk", "kl">(D, A, B, C)` costs n⁴
+multiplications, while two calls through a temporary n×n matrix `W` cost 2n³:
+
+```cpp
+ein::sum<"ik", "ij", "jk">(W, A, B);  // W = A * B
+ein::sum<"il", "ik", "kl">(D, W, C);  // D = W * C
+```
+
+To find a good order of steps, give the same equation and the real shapes to
+[`numpy.einsum_path`](https://numpy.org/doc/stable/reference/generated/numpy.einsum_path.html):
+
+```python
+import numpy as np
+n = 100
+A, B, C = np.empty((n, n)), np.empty((n, n)), np.empty((n, n))
+path, info = np.einsum_path("ij,jk,kl->il", A, B, C, optimize="optimal")
+print(info)
+```
+
+Each line under `current` in what it prints is one `ein::sum` call, with the output moved first:
+
+```
+scaling                  current                                remaining
+--------------------------------------------------------------------------
+   3                   jk,ij->ik                                kl,ik->il
+   3                   ik,kl->il                                   il->il
+```
+
+Here `jk,ij->ik` is `ein::sum<"ik", "jk", "ij">(W, B, A)` and `ik,kl->il` is `ein::sum<"il", "ik", "kl">(D, W, C)`.
 
 It is recommended to have a look at the `sum_` internal method if you need optimizations of some common patterns.
 It is quite trivial to add things like matrix-matrix and matrix-vector multiplication routines that use Lapack in there.
