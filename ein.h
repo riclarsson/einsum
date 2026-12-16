@@ -15,10 +15,12 @@ namespace ein {
 namespace detail {
 namespace stdr = std::ranges;
 
+//! A string literal as a template argument: an index string such as "ij".
 template <std::size_t N> struct str_ {
   consteval str_(const char (&in)[N]) { stdr::copy_n(in, N, str); }
   char str[N];
 
+  //! The index characters, without the trailing '\0'.
   consteval std::array<char, N - 1> to_array() const {
     std::array<char, N - 1> out{};
     stdr::copy_n(str, N - 1, out.begin());
@@ -26,8 +28,10 @@ template <std::size_t N> struct str_ {
   }
 };
 
+//! Whether the index string cs is empty.
 template <std::array cs> consteval bool empty_() { return cs.size() == 0; }
 
+//! The first index of the first non-empty index string, or '\0' if none.
 template <std::array lh, std::array... rh> consteval char char_() {
   constexpr std::size_t N = lh.size();
   constexpr std::size_t M = sizeof...(rh);
@@ -43,6 +47,7 @@ template <std::array lh, std::array... rh> consteval char char_() {
   }
 }
 
+//! The position of index c in cs, or the largest std::size_t if absent.
 template <char c, std::array cs> consteval std::size_t find_() {
   constexpr std::size_t N = cs.size();
 
@@ -54,6 +59,7 @@ template <char c, std::array cs> consteval std::size_t find_() {
   return std::numeric_limits<std::size_t>::max();
 }
 
+//! The size of index c, from the first operand whose index string has it.
 template <char c, std::array cf, std::array... cs>
 constexpr std::size_t size_(const auto &xf, const auto &...xs) {
   constexpr std::size_t dim = find_<c, cf>();
@@ -78,6 +84,7 @@ constexpr std::size_t size_(const auto &xf, const auto &...xs) {
   }
 }
 
+//! cs with the first occurrence of index c removed.
 template <char c, std::array cs> consteval auto drop_() {
   constexpr std::size_t N = cs.size();
 
@@ -94,6 +101,7 @@ template <char c, std::array cs> consteval auto drop_() {
   return result;
 }
 
+//! How many times index c occurs in cs.
 template <char c, std::array cs> consteval std::size_t count_() {
   constexpr std::size_t N = cs.size();
   std::size_t n = 0;
@@ -104,6 +112,7 @@ template <char c, std::array cs> consteval std::size_t count_() {
   return n;
 }
 
+//! cs with every occurrence of index c removed.
 template <char c, std::array cs> consteval auto redrank_() {
   if constexpr (count_<c, cs>() == 0) {
     return cs;
@@ -112,12 +121,14 @@ template <char c, std::array cs> consteval auto redrank_() {
   }
 }
 
+//! N full_extent slices, which keep N dimensions whole in a submdspan.
 template <std::size_t N> consteval std::array<std::full_extent_t, N> jokers_() {
   std::array<std::full_extent_t, N> out;
   out.fill(std::full_extent);
   return out;
 }
 
+//! The submdspan slices that fix dimension M of N to i, keeping the rest.
 template <std::size_t M, std::size_t N, typename T>
 [[nodiscard]] constexpr auto tup_(T &&i)
   requires(M < N)
@@ -147,6 +158,7 @@ template <std::size_t M, std::size_t N, typename T>
   }
 }
 
+//! The submdspan of s with dimension M of N fixed to i.
 template <std::size_t M, std::size_t N, typename Self>
 constexpr decltype(auto) sub_(Self &&s, std::size_t i)
   requires(M < N)
@@ -158,6 +170,7 @@ constexpr decltype(auto) sub_(Self &&s, std::size_t i)
       tup_<M, N>(i));
 }
 
+//! arr with the dimensions that have index c fixed to i (arr if none have).
 template <char c, std::array cs, typename T>
 constexpr decltype(auto) reddim_(T &&arr, std::size_t i [[maybe_unused]]) {
   constexpr std::size_t N = cs.size();
@@ -181,8 +194,7 @@ constexpr decltype(auto) reddim_(T &&arr, std::size_t i [[maybe_unused]]) {
   }
 }
 
-// The element type of an operand: an mdspan's or range's value type, or the
-// type of a scalar.
+//! The element type of an operand.
 template <typename X> consteval auto elem_() {
   using U = std::remove_cvref_t<X>;
   if constexpr (requires { typename U::extents_type; })
@@ -192,23 +204,26 @@ template <typename X> consteval auto elem_() {
   else
     return std::type_identity<U>{};
 }
+
+//! Helper wrapping elem_() to get the type directly.
 template <typename X> using elem_t = typename decltype(elem_<X>())::type;
 
-// The type products are computed and summed in: the common type of the
-// output's and the inputs' element types (or the output's if there is none),
-// so nothing is narrowed before the result is stored.
+//! The type products are computed and summed in.
 template <typename T, typename... X> consteval auto acc_() {
   if constexpr (requires { typename std::common_type_t<T, elem_t<X>...>; })
     return std::type_identity<std::common_type_t<T, elem_t<X>...>>{};
   else
     return std::type_identity<T>{};
 }
+
+//! Helper wrapping acc_() to get the type directly.
 template <typename T, typename... X>
 using acc_t = typename decltype(acc_<T, X...>())::type;
 
-// Which end of an operand's index string is contiguous in memory.
-enum class layout_ { right, left, unknown };
+//! Which end of an operand's index string is contiguous in memory.
+enum class layout_ : char { right, left, unknown };
 
+//! The layout_ of an operand.
 template <typename T> consteval layout_ layout_of_() {
   using U = std::remove_cvref_t<T>;
   if constexpr (requires { typename U::layout_type; }) {
@@ -223,8 +238,8 @@ template <typename T> consteval layout_ layout_of_() {
   }
 }
 
-// The distinct indices of all operands in the order they are written: the
-// first `second` characters of `first`.
+//! The distinct indices of all operands in the order they are written: the
+//! first `second` characters of `first`.
 template <std::array... cs> consteval auto indices_() {
   std::array<char, (cs.size() + ... + 0)> idx{};
   std::size_t n = 0;
@@ -237,12 +252,12 @@ template <std::array... cs> consteval auto indices_() {
   return std::pair{idx, n};
 }
 
-// The order to loop over the indices, outermost first, given every operand's
-// index string (the output's first) and layout. The index that is the
-// contiguous dimension of the most operands goes innermost; ties go to the
-// index that is the next-to-contiguous dimension of more operands, and so on.
-// Remaining ties keep the written order, as does everything without layout
-// information.
+//! The order to loop over the indices, outermost first, given every operand's
+//! index string (the output's first) and layout. The index that is the
+//! contiguous dimension of the most operands goes innermost; ties go to the
+//! index that is the next-to-contiguous dimension of more operands, and so on.
+//! Remaining ties keep the written order, as does everything without layout
+//! information.
 template <std::array... cs>
 consteval auto order_(std::array<layout_, sizeof...(cs)> lay) {
   constexpr auto all = indices_<cs...>();
@@ -285,14 +300,15 @@ consteval auto order_(std::array<layout_, sizeof...(cs)> lay) {
   return out;
 }
 
+//! The order without its first (outermost) index.
 template <std::array order> consteval auto pop_() {
   std::array<char, order.size() - 1> out{};
   std::copy(order.begin() + 1, order.end(), out.begin());
   return out;
 }
 
-// Whether a summed index comes before an output index in the order: then
-// each output element is visited more than once and must be accumulated.
+//! Whether a summed index comes before an output index in the order: then
+//! each output element is visited more than once and must be accumulated.
 template <std::array order, std::array rs> consteval bool interleaved_() {
   bool summed_seen = false;
   for (char ch : order) {
@@ -304,7 +320,7 @@ template <std::array order, std::array rs> consteval bool interleaved_() {
   return false;
 }
 
-// The order with the output's indices moved first, keeping relative order.
+//! The order with the output's indices moved first, keeping relative order.
 template <std::array order, std::array rs> consteval auto outputs_first_() {
   std::array<char, order.size()> out{};
   std::size_t n = 0;
@@ -317,7 +333,7 @@ template <std::array order, std::array rs> consteval auto outputs_first_() {
   return out;
 }
 
-// Sum over the indices in `order` into a local, then the product of factors.
+//! Sum over the indices in `order` into a local, then the product of factors.
 template <typename T, std::array order, std::array... cs>
 constexpr T redsum_(const auto &...xs) {
   if constexpr (empty_<order>()) {
@@ -334,9 +350,9 @@ constexpr T redsum_(const auto &...xs) {
   }
 }
 
-// Loop over the indices in `order` until the output is fully indexed, then
-// sum the remaining (summed) indices with redsum_. With add, the result is
-// added to the output instead of overwriting it.
+//! Loop over the indices in `order` until the output is fully indexed, then
+//! sum the remaining (summed) indices with redsum_. With add, the result is
+//! added to the output instead of overwriting it.
 template <typename A, bool add, std::array order, std::array rs,
           std::array... cs>
 constexpr void sum_(auto &&xr, const auto &...xs) {
@@ -368,7 +384,7 @@ constexpr void sum_(auto &&xr, const auto &...xs) {
   }
 }
 
-// Set every element of the output that has the indices `rs` to zero.
+//! Set every element of the output that has the indices `rs` to zero.
 template <std::array rs> constexpr void zero_(auto &&xr) {
   if constexpr (empty_<rs>()) {
     xr = std::remove_cvref_t<decltype(xr)>{};
@@ -380,9 +396,7 @@ template <std::array rs> constexpr void zero_(auto &&xr) {
   }
 }
 
-// Choose the loop order from the operands' layouts and run the loops. If a
-// summed index ends up outside an output index, each output element is
-// visited more than once, so the output is zeroed and accumulated into.
+//! Choose the loop order from the operands' layouts and run the loops.
 template <bool add, std::array rs, std::array... cs>
 constexpr void run_(auto &&xr, const auto &...xs) {
   constexpr auto order = order_<rs, cs...>(
@@ -403,6 +417,7 @@ constexpr void run_(auto &&xr, const auto &...xs) {
   }
 }
 
+//! Loop over the output's indices and store f of what is left of the inputs.
 template <std::array rs, std::array... cs, class Transform>
 constexpr void tra_(auto &&xr, Transform &f, const auto &...xs) {
   if constexpr (empty_<rs>()) {
@@ -419,6 +434,7 @@ constexpr void tra_(auto &&xr, Transform &f, const auto &...xs) {
 }
 } // namespace detail
 
+//! Store in xr the product of the inputs, summed over indices xr lacks.
 template <detail::str_ sr, detail::str_... si>
 constexpr void sum(auto &&xr, const auto &...xi)
   requires(sizeof...(si) == sizeof...(xi))
@@ -427,8 +443,8 @@ constexpr void sum(auto &&xr, const auto &...xi)
       std::forward<decltype(xr)>(xr), xi...);
 }
 
-// As ein::sum with an empty output string, but returns the result as a T:
-// auto x = ein::sum<double, "i", "i">(a, b);
+//! As ein::sum with an empty output string, but returns the result as a T:
+//! auto x = ein::sum<double, "i", "i">(a, b);
 template <typename T, detail::str_... si>
 constexpr T sum(const auto &...xi)
   requires(sizeof...(si) == sizeof...(xi))
@@ -438,7 +454,7 @@ constexpr T sum(const auto &...xi)
   return x;
 }
 
-// As ein::sum, but adds the result to the output: out += in1 * in2 * ...
+//! As ein::sum, but adds the result to the output: out += in1 * in2 * ...
 template <detail::str_ sr, detail::str_... si>
 constexpr void add(auto &&xr, const auto &...xi)
   requires(sizeof...(si) == sizeof...(xi))
@@ -447,6 +463,7 @@ constexpr void add(auto &&xr, const auto &...xi)
       std::forward<decltype(xr)>(xr), xi...);
 }
 
+//! Store in each element of xr the result of f on what is left of the inputs.
 template <detail::str_ sr, detail::str_... si, class Transform>
 constexpr void tra(auto &&xr, Transform f, const auto &...xi)
   requires(sizeof...(si) == sizeof...(xi))

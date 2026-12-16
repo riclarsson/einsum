@@ -23,7 +23,7 @@ ein::sum<"", "i">(x, a);  // x is sum(a)
 With a type in place of the output string, the result is returned as that type:
 
 ```cpp
-auto x = ein::sum<double, "i", "i">(a, b);  // x is the dot product of a and b
+auto d = ein::sum<double, "i", "i">(a, b);  // d is the dot product of a and b
 ```
 
 ## Copying
@@ -80,6 +80,17 @@ ein::sum<"ij", "", "ij">(C, beta, C);            // C = beta * C;
 ein::add<"ik", "", "ij", "jk">(C, alpha, A, B);  // C += alpha * A * B;
 ```
 
+## Mixed types
+
+Products are computed and summed in the common type of the output and the inputs (`std::common_type`),
+and converted to the output's type once, when stored:
+
+```cpp
+auto n = ein::sum<int, "i">(std::vector{0.5, 0.5, 0.5, 0.5});  // n is 2: summed as double, then converted
+```
+
+Complex inputs into a real output do not compile, so an imaginary part is never dropped silently.
+
 ## Loop order and in-place use
 
 `ein::sum` and `ein::add` choose the loop order at compile time from the `std::mdspan` layouts
@@ -107,9 +118,12 @@ column `A[:, i]`.
 
 # Fixes that might be required before using the header
 
-The header includes `<mdspan>` and needs a standard library that provides `std::submdspan`.
-It is tested with GCC 16.  Apple clang 21's libc++ lacks `std::submdspan`; there, point the
-include at the [reference implementation by the Kokkos team](https://github.com/kokkos/mdspan) instead.
+The header includes `<mdspan>` and uses several names from it, such as `std::submdspan`.
+It is tested with GCC 16.  Apple clang 21's libc++ lacks `std::submdspan`.
+
+The header was first written against the [reference implementation by the Kokkos team](https://github.com/kokkos/mdspan),
+which puts these names in `std::experimental`.  To use that instead, include `<experimental/mdspan>` in place of
+`<mdspan>` and change those names to their `std::experimental` versions.
 
 # Tests
 
@@ -153,10 +167,13 @@ ein::sum<"ih", "ij", "jh">(C, A, B);
 
 ## No type conversion or creation - sizes must be pre-set
 
-The first limitation is that the `numpy` approach allows any numpy-compatible types, however the C++ header only allows `std::mdspan`
-for multi-dimensional arrays, and any type with `a[std::size_t{}]`-style index access operator that returns an integer representing
-the size when passed to `std::ranges::size()`.  If you want to use unlimited ranges, ensure that they are defined so that the
-size of the index is derived from other inputs earlier in the call-chain.
+The first limitation is that the `numpy` approach accepts any numpy-compatible type and creates the output,
+while this header accepts `std::mdspan` for multi-dimensional arrays and random-access ranges with a size,
+such as `std::vector` or a `std::views::transform` of one, for vectors.  It writes into an output you provide,
+already sized.  The exception is a scalar result, which can be returned (see Summing).
+
+Unbounded ranges, such as `std::views::iota(0)`, work when an operand before them in the call has the same
+index and a size.
 
 ## No extension to all dimensions
 
