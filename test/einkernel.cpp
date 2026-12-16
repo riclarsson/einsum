@@ -37,9 +37,11 @@ void dgemm_(const char *transa, const char *transb, const int *m, const int *n,
 }
 
 namespace {
-// How often each kernel ran, so the tests can tell BLAS from the loops.
+// How often each kernel ran, so the tests can tell BLAS from the loops, and
+// the beta of the last BLAS call: 0 when the output was not zeroed first.
 int gemv_calls = 0;
 int gemm_calls = 0;
+double last_beta = -1;
 
 // The mdspans the kernels take: double elements of rank r, and for matrices a
 // layout BLAS reads directly.
@@ -77,6 +79,7 @@ template <class X> int ld_(const X &x) {
 void gemv(auto &&y, double beta, double alpha, const auto &C, const auto &x) {
   using M = std::remove_cvref_t<decltype(C)>;
   ++gemv_calls;
+  last_beta = beta;
   const char t = trans_<M>(false);
   const int m = int_(row_major<M> ? C.extent(1) : C.extent(0));
   const int n = int_(row_major<M> ? C.extent(0) : C.extent(1));
@@ -92,6 +95,7 @@ void gemm(auto &&C, double beta, double alpha, const auto &A, const auto &B) {
   using MA = std::remove_cvref_t<decltype(A)>;
   using MB = std::remove_cvref_t<decltype(B)>;
   ++gemm_calls;
+  last_beta = beta;
   const int k = int_(A.extent(1)), ldc = ld_(C);
   if constexpr (row_major<MC>) {
     const char ta = trans_<MB>(true), tb = trans_<MA>(true);
@@ -138,15 +142,47 @@ struct gemm_kernel {
 template <bool add, ein::detail::str_ r, ein::detail::str_... s>
 using pattern = typename ein::detail::kernel_help<add, r, s...>::type_t;
 
-// The order written below is the canonical order the kernels get.
-static_assert(ein::detail::kernel_help<true, "i", "", "ij", "j">::perm ==
-              std::array<std::size_t, 3>{0, 1, 2});
-static_assert(ein::detail::kernel_help<true, "ik", "", "ij", "jk">::perm ==
-              std::array<std::size_t, 3>{0, 1, 2});
+// order() is the pattern as written with its inputs in the order the kernel
+// takes them, and pattern() the canonical form. The patterns specialized
+// below are written in that order, so their operator()s take the inputs in
+// the order written.
+static_assert(ein::detail::kernel_help<true, "i", "ij", "j">::order() ==
+              "i,ij,j");
+static_assert(ein::detail::kernel_help<true, "i", "", "ij", "j">::order() ==
+              "i,,ij,j");
+static_assert(ein::detail::kernel_help<true, "ik", "ij", "jk">::order() ==
+              "ik,ij,jk");
+static_assert(ein::detail::kernel_help<true, "ik", "", "ij", "jk">::order() ==
+              "ik,,ij,jk");
+
+// Other index names give the same canonical form, and so the same kernel.
+// Inputs written in another order fail to compile, with a message that says
+// which order to write them in.
+static_assert(ein::detail::kernel_help<false, "k", "kj", "j">::pattern() ==
+              "a,ab,b");
+static_assert(std::same_as<pattern<false, "k", "kj", "j">,
+                           pattern<false, "i", "ij", "j">>);
+
+// Print the order each kernel takes its operands in, after the output and
+// beta, and the canonical forms.
+void print_orders() {
+  using ein::detail::kernel_help;
+  std::println("einkernel: gemv takes {} and {}, gemm takes {} and {}",
+               kernel_help<true, "i", "ij", "j">::order(),
+               kernel_help<true, "i", "", "ij", "j">::order(),
+               kernel_help<true, "ik", "ij", "jk">::order(),
+               kernel_help<true, "ik", "", "ij", "jk">::order());
+  std::println("einkernel: their canonical forms are {}, {}, {} and {}",
+               kernel_help<true, "i", "ij", "j">::pattern(),
+               kernel_help<true, "i", "", "ij", "j">::pattern(),
+               kernel_help<true, "ik", "ij", "jk">::pattern(),
+               kernel_help<true, "ik", "", "ij", "jk">::pattern());
+}
 } // namespace
 
 // add is false when ein::sum overwrites the output, and true for ein::add or
-// when ein::sum has zeroed the output first, so both are specialized.
+// deeper in the loops of an ein::sum that has zeroed the output first, so
+// both are specialized.
 template <>
 struct ein::sum_kernel<pattern<false, "i", "ij", "j">> : gemv_kernel {};
 template <>
@@ -212,7 +248,7 @@ vec rows(const auto &M) {
 }
 
 // A row-major matrix times a vector is one dgemv, which overwrites y (beta 0),
-// in whichever order the inputs are written.
+// whatever the indices are called.
 void gemv_row_major() {
   constexpr std::size_t m = 3, n = 4;
   const vec Cs = data(m * n, 0.3), xs = data(n, 1.7);
@@ -227,13 +263,14 @@ void gemv_row_major() {
   check::near(ys, want);
 
   ys.assign(m, 99.0);
-  ein::sum<"a", "b", "ab">(rvec(ys.data(), m), x, C);
+  ein::sum<"k", "kj", "j">(rvec(ys.data(), m), C, x);
   check::near(gemv_calls, 2);
   check::near(ys, want);
 }
 
 // With a column-major matrix the loops would run j outside i, so ein::sum
-// zeroes y first and the kernel adds to it (beta 1): still one dgemv.
+// would zero y first. The kernel takes the whole pattern before that, so it
+// overwrites y (beta 0): one dgemv and no zeroing.
 void gemv_column_major() {
   constexpr std::size_t m = 3, n = 4;
   const vec Cs = data(m * n, 0.3), xs = data(n, 1.7);
@@ -244,6 +281,7 @@ void gemv_column_major() {
   vec ys(m, 99.0);
   ein::sum<"i", "ij", "j">(rvec(ys.data(), m), C, x);
   check::near(gemv_calls, 1);
+  check::near(last_beta, 0.0);
   check::near(ys, matvec(C, x));
 }
 
@@ -298,7 +336,9 @@ void gemv_batched() {
   check::near(ys, want);
 }
 
-// A matrix product is one dgemm, for any mix of row- and column-major.
+// A matrix product is one dgemm, for any mix of row- and column-major. The
+// row-major loops would sum j outside k and zero C first, but the kernel
+// takes the whole pattern before that and overwrites C (beta 0).
 void gemm_layouts() {
   constexpr std::size_t m = 2, p = 3, n = 4;
   const vec As = data(m * p, 0.2), Bs = data(p * n, 0.9);
@@ -308,6 +348,7 @@ void gemm_layouts() {
   vec Cs(m * n, 99.0);
   ein::sum<"ik", "ij", "jk">(rmat(Cs.data(), m, n), A, B);
   check::near(gemm_calls, 1);
+  check::near(last_beta, 0.0);
   check::near(Cs, matmul(A, B));
 
   const clmat lA(As.data(), m, p);
@@ -339,7 +380,9 @@ void gemm_scaled() {
   check::near(Cs, want);
 }
 
-// Inside a larger pattern: "bik", "bij", "bjk" is one dgemm for each b.
+// Inside a larger pattern: "bik", "bij", "bjk" is one dgemm for each b. No
+// kernel takes the whole pattern, whose loops sum j outside k, so ein::sum
+// zeroes C first and each dgemm adds to it (beta 1).
 void gemm_batched() {
   constexpr std::size_t b = 3, m = 2, p = 3, n = 4;
   const vec As = data(b * m * p, 0.2), Bs = data(b * p * n, 0.9);
@@ -355,6 +398,7 @@ void gemm_batched() {
         for (std::size_t k = 0; k < n; ++k)
           want[(s * m + i) * n + k] += A[s, i, j] * B[s, j, k];
   check::near(gemm_calls, int_(b));
+  check::near(last_beta, 1.0);
   check::near(Cs, want);
 }
 
@@ -372,7 +416,7 @@ void other_patterns() {
 // ein::uses_kernel tells at compile time whether a kernel takes a pattern, or
 // what is left of it once the loops have peeled some of its indices.
 static_assert(ein::uses_kernel<false, "i", "ij", "j">());
-static_assert(ein::uses_kernel<false, "a", "b", "ab">());
+static_assert(ein::uses_kernel<false, "k", "kj", "j">());
 static_assert(ein::uses_kernel<true, "i", "", "ij", "j">());
 static_assert(ein::uses_kernel<true, "ik", "ij", "jk">());
 
@@ -440,6 +484,7 @@ static_assert(constexpr_gemv() == std::array{21.0, 43.0});
 } // namespace
 
 int main() {
+  print_orders();
   gemv_row_major();
   gemv_column_major();
   gemv_scaled();

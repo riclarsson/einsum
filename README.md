@@ -109,6 +109,19 @@ The output must also be writable: not `const`, and not a range or `std::mdspan` 
 `ein::sum`, `ein::add` and `ein::tra` check this in their constraints, so a call that breaks it fails to compile
 at the call, and the error says whether an input or the output failed, with the types and index strings involved.
 
+## The order of the inputs
+
+`ein::sum` and `ein::add` take their inputs in one fixed order for each pattern, its canonical order (see Kernels).
+Mostly that is the natural order, with scalars (`""`) first, but a transposed matrix-vector product puts the vector
+before the matrix.  A call in another order fails to compile, with a message that says how to write it:
+
+```cpp
+ein::sum<"j", "ij", "i">(c, A, a);  // error: ... write them as j,i,ij
+ein::sum<"j", "i", "ij">(c, a, A);  // c = A.T * a;
+```
+
+`ein::tra` is not checked, as its inputs go to a function in the order given.
+
 ## Loop order and in-place use
 
 `ein::sum` and `ein::add` choose the loop order at compile time from the `std::mdspan` layouts
@@ -116,7 +129,7 @@ at the call, and the error says whether an input or the output failed, with the 
 Other layouts, such as `std::layout_stride`, keep the order the indices are written in.
 
 When that order puts a summed index outside an output index, `ein::sum` sets the output to zero first
-and then adds to it.  An output can therefore also be an input only when nothing is summed, as in
+and then adds to it, unless a kernel takes the whole pattern (see Kernels).  An output can therefore also be an input only when nothing is summed, as in
 `ein::sum<"i", "i", "i">(b, b, b)`.
 
 ## Complicated equation
@@ -143,6 +156,18 @@ The header was first written against the [reference implementation by the Kokkos
 which puts these names in `std::experimental`.  To use that instead, include `<experimental/mdspan>` in place of
 `<mdspan>` and change those names to their `std::experimental` versions.
 
+# Using it from CMake
+
+The header is the INTERFACE target `einsum::einsum`.  Linking it adds the directory of `ein.h` to the include path
+and requires C++26:
+
+```cmake
+add_subdirectory(einsum)  # or FetchContent_MakeAvailable
+target_link_libraries(app PRIVATE einsum::einsum)
+```
+
+Then `#include <ein.h>`.  The tests are built only when einsum is the top-level project.  It needs CMake 3.25.
+
 # Tests
 
 The `test/` folder holds the tests, which double as examples:
@@ -160,6 +185,9 @@ cmake -B build
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+CI (`.github/workflows/ci.yml`) does the same on every push and pull request, with GCC 16 and OpenBLAS in Debug and
+Release, and fails on any warning.
 
 # Origin and differences
 
@@ -231,7 +259,8 @@ scaling                  current                                remaining
    3                   ik,kl->il                                   il->il
 ```
 
-Here `jk,ij->ik` is `ein::sum<"ik", "jk", "ij">(W, B, A)` and `ik,kl->il` is `ein::sum<"il", "ik", "kl">(D, W, C)`.
+Here `jk,ij->ik` is `ein::sum<"ik", "ij", "jk">(W, A, B)`, with the inputs swapped into canonical order (see The order
+of the inputs), and `ik,kl->il` is `ein::sum<"il", "ik", "kl">(D, W, C)`.
 
 To send common patterns, such as matrix-matrix and matrix-vector multiplication, to routines like BLAS,
 specialize `ein::sum_kernel` (below).
@@ -254,14 +283,15 @@ struct ein::sum_kernel<ein::detail::kernel_help<false, "i", "ij", "j">::type_t> 
 };
 ```
 
-`kernel_help<add, out, in...>::type_t` is the same type for every renaming of the indices and every order of the
-inputs, so this specialization also takes `ein::sum<"a", "b", "ab">(y, x, C)`.  A transpose, `"i", "ji", "j"`, is a
-different pattern.  It is also reached inside larger patterns: `ein::sum<"mi", "mij", "mj">` calls it once for each
-`m` when the loops peel `m` first, as they do for row-major operands.
+`kernel_help<add, out, in...>::type_t` is the same type for every renaming of the indices, so this specialization
+also takes `ein::sum<"k", "kj", "j">(y, C, x)`.  A transpose, `"j", "i", "ij"`, is a different pattern.  It is also
+reached inside larger patterns: `ein::sum<"mi", "mij", "mj">` calls it once for each `m` when the loops peel `m`
+first, as they do for row-major operands.
 
-`add` is `false` when the call overwrites its output and `true` when it adds to it: `ein::add`, with or without a
-scale, and `ein::sum` when it has set its output to zero first (see Loop order and in-place use), as it does for
-row-major matrix products.  To catch both, specialize both.
+The whole pattern is offered as the call gave it, before anything else is done, so `add` is `false` for `ein::sum`
+and `true` for `ein::add`, with or without a scale.  Deeper in the loops, an `ein::sum` that has set its output to
+zero first (see Loop order and in-place use) offers what is left with `add` set to `true`, as it does for each `b` of
+a row-major `"bik", "bij", "bjk"`.  To catch both, specialize both.
 
 `value` is read directly, so a specialization without it fails to compile.
 
@@ -271,9 +301,10 @@ The kernel is called as `operator()(out, beta, inputs...)`:
 
 - `out` is the output, or what is left of it at that level of the loops.
 - `beta` is in the type the call sums in (see Mixed types): `0` from `ein::sum`, where the output must not be read,
-  `1` from `ein::add`, and the scale from a scaled `ein::add`.
-- `inputs` come in the pattern's canonical order, which is neither the order of the call nor necessarily the order
-  written in the specialization.
+  `1` from `ein::add` and from an `ein::sum` that has zeroed its output, and the scale from a scaled `ein::add`.
+- `inputs` come in the order the specialization writes them.  The specialization and every `ein::sum` and `ein::add`
+  call must write their inputs in canonical order, or they fail to compile, and deeper in the loops what is left of a
+  pattern is put in canonical order before a kernel gets it.
 
 The canonical order is found like this: rename the indices `a`, `b`, `c`, ... in the order they first appear,
 output first, and join the index strings with `,`.  Of all the orders of the inputs, the canonical one is the one whose
@@ -282,18 +313,21 @@ joined string sorts first.  As `,` sorts before any letter, scalar inputs (`""`)
 | Pattern | Canonical form | `operator()` gets |
 |---|---|---|
 | `"i", "ij", "j"` | `a,ab,b` | `(y, beta, C, x)` |
-| `"i", "j", "ij"` | `a,ab,b` | `(y, beta, C, x)`: the matrix first |
+| `"j", "i", "ij"` | `a,b,ba` | `(y, beta, x, C)`: the vector first |
 | `"i", "", "ij", "j"` | `a,,ab,b` | `(y, beta, alpha, C, x)` |
 | `"ik", "ij", "jk"` | `ab,ac,cb` | `(C, beta, A, B)` |
 
-`kernel_help<add, out, in...>::perm` gives the order: the kernel's `k`-th input is input `perm[k]` of the pattern as
-written.  So write the specialization's pattern in canonical order and check that `perm` is `{0, 1, ...}`;
-then `operator()` takes the inputs in the order written:
+`kernel_help<add, out, in...>::pattern()` gives the canonical form as a `std::string_view`, to print or to check
+which patterns share a kernel:
 
 ```cpp
-static_assert(ein::detail::kernel_help<false, "i", "ij", "j">::perm == std::array<std::size_t, 2>{0, 1});
-static_assert(ein::detail::kernel_help<false, "i", "j", "ij">::perm == std::array<std::size_t, 2>{1, 0});
+using ein::detail::kernel_help;
+static_assert(kernel_help<false, "k", "kj", "j">::pattern() == "a,ab,b");  // the kernel above
+static_assert(kernel_help<false, "j", "i", "ij">::pattern() == "a,b,ba");  // a transpose: another kernel
 ```
+
+`kernel_help<false, "i", "j", "ij">` fails to compile with the same message as a call, `write them as i,ij,j`, which
+is also what its `order()` gives.
 
 Inputs with the same role, such as the two inputs of `"i", "i", "i"`, keep the order of the call, so `operator()`
 must take their types in either order.
@@ -303,7 +337,9 @@ must take their types in either order.
 - The operands as they are at that level: what the call was given (a `std::vector`, a `std::mdspan`, a value) when
   the kernel takes the whole pattern, or `std::submdspan`s of it deeper in the loops, with whatever layout
   (`std::layout_right`, `std::layout_left`, padded or strided) and element type the call has.  Constrain `operator()`
-  to what it handles: a call that reaches the pattern with anything else fails to compile.
+  to what it handles: a call that reaches the pattern with anything else fails to compile, with a message that names
+  the kernel, as in `ein: sum_kernel<kernel_help<false, "i", "ij", "j">::type_t> has value true but cannot be called
+  as operator()(out, beta, in...) with these operands`.  The compiler's notes above it give the operands' types.
 - The kernel only runs at runtime.  In a constant evaluation the loops run, as routines like BLAS are not `constexpr`.
 - What `operator()` returns is ignored.
 - Patterns with an empty output, such as the dot product `"", "i", "i"`, never reach a kernel.

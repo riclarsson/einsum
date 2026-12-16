@@ -1,0 +1,38 @@
+# Builds the tests with GCC 16 in Debug and Release, with warnings as errors,
+# and runs them. OpenBLAS is installed so that test/einkernel.cpp is built too.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: GCC 16, ${{ matrix.build }}
+    runs-on: ubuntu-latest
+    container: gcc:16
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install CMake, Ninja and OpenBLAS
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends cmake ninja-build libopenblas-dev
+
+      - name: Configure
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ matrix.build }}
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_CXX_FLAGS=-Werror
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

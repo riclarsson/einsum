@@ -55,7 +55,7 @@ A              = [[{}, {}],
   std::println("A * (B .* B)   = {}", c);
 
   std::println("And transposes:");
-  ein::sum<"i", "ji", "j", "j">(c, A, B, B);
+  ein::sum<"i", "j", "j", "ji">(c, B, B, A);
   std::println("A^T * (B .* B) = {}", c);
 
   std::println(

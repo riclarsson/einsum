@@ -12,7 +12,7 @@ endif()
 
 foreach(name ${tests})
   add_executable(${name} ${name}.cpp)
-  target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(${name} PRIVATE einsum::einsum)
   target_compile_options(${name} PRIVATE -Wall -Wextra -Wconversion
                                          -Wsign-conversion)
   add_test(NAME ${name} COMMAND ${name})
