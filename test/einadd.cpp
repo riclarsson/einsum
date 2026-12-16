@@ -23,8 +23,8 @@ using mat = std::mdspan<double, std::dextents<std::size_t, 2>>;
 using cmat = std::mdspan<const double, std::dextents<std::size_t, 2>>;
 using lmat = std::mdspan<double, std::dextents<std::size_t, 2>,
                          std::layout_left>; // column-major
-using clmat = std::mdspan<const double, std::dextents<std::size_t, 2>,
-                          std::layout_left>;
+using clmat =
+    std::mdspan<const double, std::dextents<std::size_t, 2>, std::layout_left>;
 
 // Deterministic data with no symmetry, so mixed-up indices change the result.
 vec data(std::size_t n, double seed) {

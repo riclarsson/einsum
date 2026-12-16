@@ -135,9 +135,8 @@ void range_views() {
   const vec a{1, 2, 3, 4};
   vec b(4);
 
-  ein::sum<"i", "i">(b, a | std::views::transform([](double v) {
-                          return v * v;
-                        }));
+  ein::sum<"i", "i">(b,
+                     a | std::views::transform([](double v) { return v * v; }));
   check::near(b, vec{1, 4, 9, 16});
 
   // An unbounded view works when an earlier operand with the same index has a

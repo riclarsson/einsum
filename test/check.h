@@ -38,8 +38,8 @@ inline bool close(std::complex<double> got, std::complex<double> want,
 
 // Compare two scalars, or two sized ranges element by element.
 template <typename G, typename W>
-void near(const G &got, const W &want, std::source_location loc =
-                                           std::source_location::current()) {
+void near(const G &got, const W &want,
+          std::source_location loc = std::source_location::current()) {
   constexpr double tol = 1e-12;
   bool ok = true;
 

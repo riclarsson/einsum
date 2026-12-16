@@ -314,7 +314,7 @@ consteval auto order_(std::array<layout_, sizeof...(cs)> lay) {
     for (std::size_t p = 0; p < r; ++p) {
       if (r > 1 and lay[op] == layout_::unknown)
         continue;
-      const std::size_t d = r == 1                     ? 0
+      const std::size_t d = r == 1                      ? 0
                             : lay[op] == layout_::right ? r - 1 - p
                                                         : p;
       const auto k = static_cast<std::size_t>(
@@ -391,8 +391,110 @@ constexpr T redsum_(const auto &...xs) {
   }
 }
 
+//! A pattern as kernels see it: whether the output is added to, and the index
+//! strings renamed and joined by ',' with the output first, as in "a,ab,b".
+template <bool add, std::array pattern> struct pattern_ {};
+
+//! The joined pattern and the order of the inputs that canonical_() keeps.
+template <std::size_t N, std::size_t K> struct canonical_t {
+  std::array<char, N> pattern{};
+  std::array<std::size_t, K> perm{};
+};
+
+//! For every order of the inputs, rename the indices by first appearance
+//! (output first) and join the strings with ','. Keep the smallest result,
+//! with perm[k] the position in the call of the k-th input in that order.
+template <std::array rs, std::array... cs> consteval auto canonical_() {
+  constexpr std::size_t K = sizeof...(cs);
+  constexpr std::size_t M = std::max({std::size_t{0}, cs.size()...});
+  constexpr std::size_t N =
+      rs.size() + (std::size_t{0} + ... + (1 + cs.size()));
+
+  // The inputs padded to one length, so the k-th can be read in a loop.
+  std::array<std::array<char, M>, K> in{};
+  const std::array<std::size_t, K> size{cs.size()...};
+  std::size_t k = 0;
+  (stdr::copy(cs, in[k++].begin()), ...);
+
+  std::array<std::size_t, K> perm{};
+  for (std::size_t i = 0; i < K; ++i)
+    perm[i] = i;
+
+  canonical_t<N, K> best{};
+  bool first = true;
+  do {
+    std::array<char, N> s{}, seen{};
+    std::size_t n = 0, m = 0;
+    const auto put = [&](char c) {
+      std::size_t j = 0;
+      while (j < m and seen[j] != c)
+        ++j;
+      if (j == m)
+        seen[m++] = c;
+      s[n++] = static_cast<char>('a' + j);
+    };
+
+    for (char c : rs)
+      put(c);
+    for (std::size_t p : perm) {
+      s[n++] = ',';
+      for (std::size_t i = 0; i < size[p]; ++i)
+        put(in[p][i]);
+    }
+
+    if (first or s < best.pattern)
+      best = canonical_t<N, K>{s, perm};
+    first = false;
+  } while (stdr::next_permutation(perm).found);
+  return best;
+}
+
+//! The canonical form of a pattern, for kernels to specialize on. type_t is
+//! the same for every renaming of the indices and every order of the inputs,
+//! so "i", "ij", "j" and "i", "k", "ik" share it, but a transpose such as
+//! "i", "ji", "j" does not. A kernel takes the inputs in the canonical order:
+//! its k-th input is input perm[k] of the call.
+template <bool add, std::array rs, std::array... cs> struct kernel_help_ {
+  static constexpr auto canonical = canonical_<rs, cs...>();
+  using type_t = pattern_<add, canonical.pattern>;
+  static constexpr std::array<std::size_t, sizeof...(cs)> perm = canonical.perm;
+};
+
+//! kernel_help_ from string literals: kernel_help<true, "i", "ij", "j">.
+template <bool add, str_ rs, str_... cs>
+using kernel_help = kernel_help_<add, rs.to_array(), cs.to_array()...>;
+} // namespace detail
+
+//! A fast path for one pattern, such as a BLAS call: specialize it for a
+//! detail::kernel_help<...>::type_t with value set to true and an operator(),
+//! which is then called in place of the loops. value is read directly, so a
+//! specialization without it fails to compile. This default has no fast path.
+template <typename Pattern> struct sum_kernel {
+  static constexpr bool value = false;
+};
+
+namespace detail {
+
 //! The scale of the output when there is none: ein::sum and ein::add.
 struct one_ {};
+
+//! Call the sum_kernel of the pattern in help with the output, its scale as
+//! an A (0 to overwrite, 1 to add, or the scale b) and the inputs in the
+//! kernel's order.
+template <typename help, typename A, bool add>
+void kernel_(auto &&xr, const auto &b, const auto &...xs) {
+  A beta{};
+  if constexpr (add and std::same_as<std::remove_cvref_t<decltype(b)>, one_>)
+    beta = static_cast<A>(1);
+  else if constexpr (add)
+    beta = static_cast<A>(b);
+
+  const auto in = std::tie(xs...);
+  [&]<std::size_t... k>(std::index_sequence<k...>) {
+    sum_kernel<typename help::type_t>{}(xr, beta,
+                                        std::get<help::perm[k]>(in)...);
+  }(std::make_index_sequence<sizeof...(xs)>{});
+}
 
 //! Loop over the indices in `order` until the output is fully indexed, then
 //! sum the remaining (summed) indices with redsum_. With add, the result is
@@ -423,6 +525,15 @@ constexpr void sum_(auto &&xr, const auto &b, const auto &...xs) {
    */
 
   else {
+    // A sum_kernel for what is left of the pattern does the rest at runtime.
+    using help = kernel_help_<add, rs, cs...>;
+    if constexpr (sum_kernel<typename help::type_t>::value) {
+      if !consteval {
+        kernel_<help, A, add>(xr, b, xs...);
+        return;
+      }
+    }
+
     constexpr char c = order[0];
     const std::size_t n = size_<c, rs, cs...>(xr, xs...);
 
@@ -482,6 +593,34 @@ constexpr void run_(auto &&xr, const auto &b, const auto &...xs) {
   } else {
     // Summing in the output would narrow every term: sum in A instead.
     sum_<A, add, outputs_first_<order, rs>(), rs, cs...>(xr, b, xs...);
+  }
+}
+
+//! Every index of the pattern rs, cs..., once each, in the order written.
+template <std::array rs, std::array... cs> consteval auto all_() {
+  constexpr auto all = indices_<rs, cs...>();
+  std::array<char, all.second> out{};
+  std::copy_n(all.first.begin(), all.second, out.begin());
+  return out;
+}
+
+//! Whether a sum_kernel takes the pattern rs, cs... itself or once some of
+//! the indices in todo are peeled off it, as the loops of sum_ peel them:
+//! each index in todo is either peeled or kept.
+template <bool add, std::array todo, std::array rs, std::array... cs>
+consteval bool reaches_() {
+  if constexpr (empty_<rs>()) {
+    return false;
+  } else if constexpr (sum_kernel<typename kernel_help_<
+                           add, rs, cs...>::type_t>::value) {
+    return true;
+  } else if constexpr (empty_<todo>()) {
+    return false;
+  } else {
+    constexpr char c = todo[0];
+    return reaches_<add, pop_<todo>(), rs, cs...>() or
+           reaches_<add, pop_<todo>(), redrank_<c, rs>(),
+                    redrank_<c, cs>()...>();
   }
 }
 
@@ -550,6 +689,18 @@ constexpr void add(auto &&xr, const auto &b, const auto &...xi)
 {
   detail::run_<true, sr.to_array(), si.to_array()...>(
       std::forward<decltype(xr)>(xr), b, xi...);
+}
+
+//! Whether a sum_kernel takes the pattern sr, si..., or what is left of it
+//! once the loops have peeled some set of its indices, with add as in
+//! kernel_help: static_assert(ein::uses_kernel<false, "mi", "mij", "mj">()).
+//! Which indices the loops peel first follows the operands' layouts, and
+//! ein::sum adds (add true) to an output it has zeroed when the loop order
+//! puts a summed index outside an output index.
+template <bool add, detail::str_ sr, detail::str_... si>
+consteval bool uses_kernel() {
+  return detail::reaches_<add, detail::all_<sr.to_array(), si.to_array()...>(),
+                          sr.to_array(), si.to_array()...>();
 }
 
 //! Store in each element of xr the result of f on what is left of the inputs.

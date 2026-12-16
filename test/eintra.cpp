@@ -48,9 +48,9 @@ void elementwise_map() {
   vec Bs(4);
   constexpr double e = std::numbers::e;
 
-  ein::tra<"ij", "ij">(mat(Bs.data(), 2, 2),
-                       [](double v) { return std::exp(v); },
-                       cmat(As.data(), 2, 2));
+  ein::tra<"ij", "ij">(
+      mat(Bs.data(), 2, 2), [](double v) { return std::exp(v); },
+      cmat(As.data(), 2, 2));
   check::near(Bs, vec{1, e, e * e, e * e * e});
 }
 
@@ -118,8 +118,9 @@ void stateful_transform() {
 constexpr std::array<double, 2> constexpr_row_max() {
   const std::array As{1.0, 5.0, 2.0, 7.0, 3.0, 4.0};
   std::array<double, 2> b{};
-  ein::tra<"i", "ij">(b, [](const auto &row) { return max_of(row); },
-                      std::mdspan(As.data(), 2, 3));
+  ein::tra<"i", "ij">(
+      b, [](const auto &row) { return max_of(row); },
+      std::mdspan(As.data(), 2, 3));
   return b;
 }
 static_assert(constexpr_row_max() == std::array{5.0, 7.0});
