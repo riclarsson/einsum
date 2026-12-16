@@ -35,22 +35,6 @@ template <std::size_t N> struct str_ {
 //! Whether the index string cs is empty.
 template <std::array cs> consteval bool empty_() { return cs.size() == 0; }
 
-//! The first index of the first non-empty index string, or '\0' if none.
-template <std::array lh, std::array... rh> consteval char char_() {
-  constexpr std::size_t N = lh.size();
-  constexpr std::size_t M = sizeof...(rh);
-
-  if constexpr (N == 0 and M == 0) {
-    return '\0';
-  } else if constexpr (N != 0) {
-    return lh.front();
-  } else if constexpr (M != 0) {
-    return char_<rh...>();
-  } else {
-    return '\0';
-  }
-}
-
 //! The position of index c in cs, or the largest std::size_t if absent.
 template <char c, std::array cs> consteval std::size_t find_() {
   constexpr std::size_t N = cs.size();
@@ -373,6 +357,20 @@ template <std::array order, std::array rs> consteval auto outputs_first_() {
   return out;
 }
 
+//! Only the output's indices of the order, keeping their relative order.
+template <std::array order, std::array rs> consteval auto outputs_() {
+  constexpr std::size_t n = [] {
+    std::size_t k = 0;
+    for (char ch : order)
+      if (std::find(rs.begin(), rs.end(), ch) != rs.end())
+        ++k;
+    return k;
+  }();
+  std::array<char, n> out{};
+  std::copy_n(outputs_first_<order, rs>().begin(), n, out.begin());
+  return out;
+}
+
 //! Sum over the indices in `order` into a local, then the product of factors.
 template <typename T, std::array order, std::array... cs>
 constexpr T redsum_(const auto &...xs) {
@@ -404,9 +402,17 @@ template <std::size_t N, std::size_t K> struct canonical_t {
   std::array<char, N> written{};
 };
 
-//! For every order of the inputs, rename the indices by first appearance
-//! (output first) and join the strings with ','. Keep the smallest result,
+//! Of every order of the inputs, find the one whose strings, with the indices
+//! renamed by first appearance (output first) and joined by ',', sort first,
 //! with perm[k] the position in the call of the k-th input in that order.
+//! When several orders give that string, the first order wins.
+//!
+//! The order is built one input at a time. As ',' sorts before every index, an
+//! input whose renamed string is the smallest at a step gives the smaller
+//! joined string whatever follows, so only inputs that tie at a step are
+//! tried. Of those, an input is skipped when an earlier one that ties is the
+//! same string, or when the indices that each of the two adds are in no other
+//! input left: taking the earlier one first then gives the same string.
 template <std::array rs, std::array... cs> consteval auto canonical_() {
   constexpr std::size_t K = sizeof...(cs);
   constexpr std::size_t M = std::max({std::size_t{0}, cs.size()...});
@@ -419,36 +425,91 @@ template <std::array rs, std::array... cs> consteval auto canonical_() {
   std::size_t k = 0;
   (stdr::copy(cs, in[k++].begin()), ...);
 
-  std::array<std::size_t, K> perm{};
-  for (std::size_t i = 0; i < K; ++i)
-    perm[i] = i;
-
-  canonical_t<N, K> best{};
-  bool first = true;
-  do {
+  // A partial order: the joined string s up to n, the index renamed to
+  // 'a' + j in seen[j] for j < m, and the first t inputs in perm.
+  struct step_t {
     std::array<char, N> s{}, seen{};
-    std::size_t n = 0, m = 0;
-    const auto put = [&](char c) {
+    std::array<std::size_t, K> perm{};
+    std::array<bool, K> used{};
+    std::size_t n = 0, m = 0, t = 0;
+
+    constexpr void put(char c) {
       std::size_t j = 0;
       while (j < m and seen[j] != c)
         ++j;
       if (j == m)
         seen[m++] = c;
       s[n++] = static_cast<char>('a' + j);
-    };
-
-    for (char c : rs)
-      put(c);
-    for (std::size_t p : perm) {
-      s[n++] = ',';
-      for (std::size_t i = 0; i < size[p]; ++i)
-        put(in[p][i]);
     }
 
-    if (first or s < best.pattern)
-      best = canonical_t<N, K>{s, perm};
-    first = false;
-  } while (stdr::next_permutation(perm).found);
+    constexpr std::string_view joined() const { return {s.data(), n}; }
+  };
+
+  // The partial order with input p added at the end.
+  const auto then = [&](step_t x, std::size_t p) {
+    x.s[x.n++] = ',';
+    for (std::size_t i = 0; i < size[p]; ++i)
+      x.put(in[p][i]);
+    x.perm[x.t++] = p;
+    x.used[p] = true;
+    return x;
+  };
+
+  canonical_t<N, K> best{};
+  bool found = false;
+  const auto search = [&](this const auto &self, const step_t &x) -> void {
+    if (found and x.joined() > std::string_view{best.pattern.data(), x.n})
+      return;
+    if (x.t == K) {
+      if (not found or x.s < best.pattern)
+        best = canonical_t<N, K>{x.s, x.perm};
+      found = true;
+      return;
+    }
+
+    std::array<step_t, K> next{};
+    std::string_view least{};
+    bool any = false;
+    for (std::size_t p = 0; p < K; ++p) {
+      if (x.used[p])
+        continue;
+      next[p] = then(x, p);
+      if (not any or next[p].joined() < least)
+        least = next[p].joined();
+      any = true;
+    }
+
+    const auto ties = [&](std::size_t p) {
+      return not x.used[p] and next[p].joined() == least;
+    };
+    const auto text = [&](std::size_t p) {
+      return std::string_view{in[p].data(), size[p]};
+    };
+    // Whether the indices that p adds are in no other input that is left.
+    const auto alone = [&](std::size_t p) {
+      const std::string_view seen{x.seen.data(), x.m};
+      for (char c : text(p))
+        for (std::size_t r = 0; r < K; ++r)
+          if (r != p and not x.used[r] and not seen.contains(c) and
+              text(r).contains(c))
+            return false;
+      return true;
+    };
+    for (std::size_t p = 0; p < K; ++p) {
+      if (not ties(p))
+        continue;
+      bool same = false;
+      for (std::size_t q = 0; q < p and not same; ++q)
+        same = ties(q) and (text(q) == text(p) or (alone(q) and alone(p)));
+      if (not same)
+        self(next[p]);
+    }
+  };
+
+  step_t start{};
+  for (char c : rs)
+    start.put(c);
+  search(start);
 
   std::size_t n = 0;
   for (char c : rs)
@@ -604,6 +665,26 @@ void kernel_(auto &&xr, const auto &b, const auto &...xs) {
 template <typename A, bool add, std::array order, std::array rs,
           std::array... cs>
 constexpr void sum_(auto &&xr, const auto &b, const auto &...xs) {
+  /*! NOTE:
+   * Here is a place to add optimizations
+   * for specific cases, such as copy, matmul, etc.
+   * For instance, any "i", "ij", "j" pattern is a
+   * matrix-vector multiplication.
+   *
+   * So if an optimization is implemented, patterns
+   * like "mi", "mij", "mj" would end up making use of it.
+   */
+
+  // A sum_kernel for what is left of the pattern does the rest at runtime,
+  // even when no output index is left, as for a dot product.
+  using help = kernel_help_<add, rs, cs...>;
+  if constexpr (sum_kernel<typename help::type_t>::value) {
+    if !consteval {
+      kernel_<help, A, add>(xr, b, xs...);
+      return;
+    }
+  }
+
   if constexpr (empty_<rs>()) {
     using T = std::remove_cvref_t<decltype(xr)>;
     if constexpr (not add)
@@ -613,28 +694,7 @@ constexpr void sum_(auto &&xr, const auto &b, const auto &...xs) {
     else
       xr = static_cast<T>(static_cast<A>(b) * static_cast<A>(xr) +
                           redsum_<A, order, cs...>(xs...));
-  }
-
-  /*! NOTE:
-   * Here is a good place to add optimizations
-   * for specific cases, such as copy, matmul, etc.
-   * For instance, any "i", "ij", "j" pattern is a
-   * matrix-vector multiplication.
-   *
-   * So if an optimization is implemented, patterns
-   * like "mi", "mij", "mj" would end up making use of it.
-   */
-
-  else {
-    // A sum_kernel for what is left of the pattern does the rest at runtime.
-    using help = kernel_help_<add, rs, cs...>;
-    if constexpr (sum_kernel<typename help::type_t>::value) {
-      if !consteval {
-        kernel_<help, A, add>(xr, b, xs...);
-        return;
-      }
-    }
-
+  } else {
     constexpr char c = order[0];
     const std::size_t n = size_<c, rs, cs...>(xr, xs...);
 
@@ -685,13 +745,11 @@ constexpr void run_(auto &&xr, const auto &b, const auto &...xs) {
 
   // A sum_kernel for the whole pattern takes it as the call gave it, before
   // the output is zeroed or scaled below.
-  if constexpr (not empty_<rs>()) {
-    using help = kernel_help_<add, rs, cs...>;
-    if constexpr (sum_kernel<typename help::type_t>::value) {
-      if !consteval {
-        kernel_<help, A, add>(xr, b, xs...);
-        return;
-      }
+  using help = kernel_help_<add, rs, cs...>;
+  if constexpr (sum_kernel<typename help::type_t>::value) {
+    if !consteval {
+      kernel_<help, A, add>(xr, b, xs...);
+      return;
     }
   }
 
@@ -719,15 +777,14 @@ template <std::array rs, std::array... cs> consteval auto all_() {
 
 //! Whether a sum_kernel takes the pattern rs, cs... itself or once some of
 //! the indices in todo are peeled off it, as the loops of sum_ peel them:
-//! each index in todo is either peeled or kept.
+//! each index in todo is either peeled or kept. Once no output index is left,
+//! the loops sum the rest without looking for a kernel.
 template <bool add, std::array todo, std::array rs, std::array... cs>
 consteval bool reaches_() {
-  if constexpr (empty_<rs>()) {
-    return false;
-  } else if constexpr (sum_kernel<typename kernel_help_<
-                           add, rs, cs...>::type_t>::value) {
+  if constexpr (sum_kernel<
+                    typename kernel_help_<add, rs, cs...>::type_t>::value) {
     return true;
-  } else if constexpr (empty_<todo>()) {
+  } else if constexpr (empty_<rs>() or empty_<todo>()) {
     return false;
   } else {
     constexpr char c = todo[0];
@@ -737,19 +794,91 @@ consteval bool reaches_() {
   }
 }
 
-//! Loop over the output's indices and store f of what is left of the inputs.
-template <std::array rs, std::array... cs, class Transform>
+//! Send to put, one character at a time, what to say when the function of
+//! ein::tra<rs, cs...> cannot be called with what is left of the inputs.
+template <std::array rs, std::array... cs>
+constexpr void tra_message_(auto put) {
+  const auto text = [&](std::string_view s) {
+    for (char c : s)
+      put(c);
+  };
+  const auto fixed = [](char c) {
+    return std::find(rs.begin(), rs.end(), c) != rs.end();
+  };
+
+  text("ein: the function of tra<\"");
+  text({rs.data(), rs.size()});
+  ((text("\", \""), text({cs.data(), cs.size()})), ...);
+  text("\"> cannot be called as f(");
+  bool first = true;
+  const auto left = [&](const auto &s) {
+    if (not first)
+      text(", ");
+    first = false;
+    put('"');
+    for (char c : s)
+      if (not fixed(c))
+        put(c);
+    put('"');
+  };
+  (left(cs), ...);
+
+  // The output's indices, each once, in the order written.
+  std::array<char, rs.size()> out{};
+  std::size_t m = 0;
+  for (char c : rs)
+    if (std::find(out.begin(), out.begin() + m, c) == out.begin() + m)
+      out[m++] = c;
+  if (m == 0) {
+    text("): the whole inputs");
+    return;
+  }
+  text("): what is left of each input once ");
+  for (std::size_t k = 0; k < m; ++k) {
+    if (k > 0)
+      text(", ");
+    put(out[k]);
+  }
+  text(m == 1 ? " is fixed" : " are fixed");
+}
+
+//! The message of tra_message_ for ein::tra<rs, cs...>, kept from the call
+//! for the innermost loop, where f is called.
+template <std::array rs, std::array... cs> struct tra_help_ {
+  static constexpr std::size_t length = [] {
+    std::size_t n = 0;
+    tra_message_<rs, cs...>([&](char) { ++n; });
+    return n;
+  }();
+  static constexpr auto message_ = [] {
+    std::array<char, length> out{};
+    std::size_t n = 0;
+    tra_message_<rs, cs...>([&](char c) { out[n++] = c; });
+    return out;
+  }();
+  static constexpr std::string_view message() {
+    return {message_.data(), message_.size()};
+  }
+};
+
+//! Loop over the output's indices in `order` and store f of what is left of
+//! the inputs. Fails to compile, with the message of help, when f cannot be
+//! called with them.
+template <typename help, std::array order, std::array rs, std::array... cs,
+          class Transform>
 constexpr void tra_(auto &&xr, Transform &f, const auto &...xs) {
   if constexpr (empty_<rs>()) {
-    xr = static_cast<std::remove_cvref_t<decltype(xr)>>(f(xs...));
-  } else if constexpr (constexpr char first_char = char_<rs>();
-                       first_char != '\0') {
-    const std::size_t n = size_<first_char, rs>(xr);
+    constexpr bool callable = requires { f(xs...); };
+    static_assert(callable, help::message());
+    if constexpr (callable)
+      xr = static_cast<std::remove_cvref_t<decltype(xr)>>(f(xs...));
+  } else {
+    constexpr char c = order[0];
+    const std::size_t n = size_<c, rs>(xr);
 
-    for (std::size_t i = 0; i < n; i++) {
-      tra_<redrank_<first_char, rs>(), redrank_<first_char, cs>()...>(
-          reddim_<first_char, rs>(xr, i), f, reddim_<first_char, cs>(xs, i)...);
-    }
+    for (std::size_t i = 0; i < n; i++)
+      tra_<help, pop_<order>(), redrank_<c, rs>(), redrank_<c, cs>()...>(
+          reddim_<c, rs>(xr, i), f, reddim_<c, cs>(xs, i)...);
   }
 }
 } // namespace detail
@@ -824,14 +953,22 @@ consteval bool uses_kernel() {
 }
 
 //! Store in each element of xr the result of f on what is left of the inputs.
+//! The loops run over the output's indices in the order ein::sum would choose
+//! from the layouts, and the inputs must be written in canonical order, as
+//! for ein::sum, so f takes them in that order.
 template <detail::str_ sr, detail::str_... si, class Transform>
 constexpr void tra(auto &&xr, Transform f, const auto &...xi)
   requires(sizeof...(si) == sizeof...(xi) and
            detail::output_<decltype(xr), sr.size()> and
            (detail::input_<decltype(xi), si.size()> and ...))
 {
-  detail::tra_<sr.to_array(), si.to_array()...>(std::forward<decltype(xr)>(xr),
-                                                f, xi...);
+  detail::in_order_<sr.to_array(), si.to_array()...>();
+  constexpr auto order = detail::order_<sr.to_array(), si.to_array()...>(
+      {detail::layout_of_<decltype(xr)>(),
+       detail::layout_of_<decltype(xi)>()...});
+  detail::tra_<detail::tra_help_<sr.to_array(), si.to_array()...>,
+               detail::outputs_<order, sr.to_array()>(), sr.to_array(),
+               si.to_array()...>(std::forward<decltype(xr)>(xr), f, xi...);
 }
 
 } // namespace ein

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(einsum LANGUAGES CXX)
+project(einsum VERSION 0.0.1 LANGUAGES CXX)
 
 # The header as a target: linking einsum::einsum adds the directory of ein.h to
 # the include path and requires C++26. The target itself is einsum_header, as

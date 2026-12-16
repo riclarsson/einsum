@@ -111,7 +111,8 @@ at the call, and the error says whether an input or the output failed, with the 
 
 ## The order of the inputs
 
-`ein::sum` and `ein::add` take their inputs in one fixed order for each pattern, its canonical order (see Kernels).
+`ein::sum`, `ein::add` and `ein::tra` take their inputs in one fixed order for each pattern, its canonical order (see
+Kernels).
 Mostly that is the natural order, with scalars (`""`) first, but a transposed matrix-vector product puts the vector
 before the matrix.  A call in another order fails to compile, with a message that says how to write it:
 
@@ -120,13 +121,14 @@ ein::sum<"j", "ij", "i">(c, A, a);  // error: ... write them as j,i,ij
 ein::sum<"j", "i", "ij">(c, a, A);  // c = A.T * a;
 ```
 
-`ein::tra` is not checked, as its inputs go to a function in the order given.
+The function of `ein::tra` takes the inputs in that order too.
 
 ## Loop order and in-place use
 
-`ein::sum` and `ein::add` choose the loop order at compile time from the `std::mdspan` layouts
+`ein::sum`, `ein::add` and `ein::tra` choose the loop order at compile time from the `std::mdspan` layouts
 (`std::layout_right` or `std::layout_left`), so that the innermost loop runs along contiguous memory.
-Other layouts, such as `std::layout_stride`, keep the order the indices are written in.
+Other layouts, such as `std::layout_stride`, keep the order the indices are written in.  `ein::tra` loops over the
+output's indices only, in the same order, so its function is called in the order the output lies in memory.
 
 When that order puts a summed index outside an output index, `ein::sum` sets the output to zero first
 and then adds to it, unless a kernel takes the whole pattern (see Kernels).  An output can therefore also be an input only when nothing is summed, as in
@@ -146,6 +148,13 @@ ein::tra<"i", "i", "i", "ji">(c, [](auto ai, auto bi, auto ATi) {
 left of each operand: a single element of a vector, a smaller `std::mdspan` (index it,
 it is not a range), or the whole operand if it lacks the index.  Above, `ATi` is the
 column `A[:, i]`.
+
+A transform that cannot take these fails to compile with a message that shows what each operand has left, for
+instance with a transform that takes two numbers:
+
+```
+ein: the function of tra<"i", "ij", "j"> cannot be called as f("j", "j"): what is left of each input once i is fixed
+```
 
 # Fixes that might be required before using the header
 
@@ -342,7 +351,8 @@ must take their types in either order.
   as operator()(out, beta, in...) with these operands`.  The compiler's notes above it give the operands' types.
 - The kernel only runs at runtime.  In a constant evaluation the loops run, as routines like BLAS are not `constexpr`.
 - What `operator()` returns is ignored.
-- Patterns with an empty output, such as the dot product `"", "i", "i"`, never reach a kernel.
+- Patterns with no output index, such as the dot product `"", "i", "i"`, reach a kernel too, with `out` a reference to
+  the one result.  Below the level where no output index is left, the loops sum the rest without looking for kernels.
 
 A specialization must be declared before the first call that reaches its pattern, in every file.  Otherwise the
 same call does different things in different files.  Put the specializations in a header that includes `ein.h`,

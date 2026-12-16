@@ -4,7 +4,8 @@
 // specialization at runtime, wherever the loops of ein::sum and ein::add meet
 // it: "i", "ij", "j" as the whole call, or once per m inside "mi", "mij", "mj".
 // Here the matrix-vector and matrix-matrix products go to BLAS (dgemv and
-// dgemm) for double mdspans with layout_right or layout_left.
+// dgemm) for double mdspans with layout_right or layout_left, and dot products
+// to ddot.
 //
 // The kernel is called as operator()(out, beta, inputs...), with beta 0 to
 // overwrite, 1 to add, or the scale of ein::add, and the inputs in the order of
@@ -34,6 +35,8 @@ void dgemm_(const char *transa, const char *transb, const int *m, const int *n,
             const int *k, const double *alpha, const double *a, const int *lda,
             const double *b, const int *ldb, const double *beta, double *c,
             const int *ldc);
+double ddot_(const int *n, const double *x, const int *incx, const double *y,
+             const int *incy);
 }
 
 namespace {
@@ -41,7 +44,12 @@ namespace {
 // the beta of the last BLAS call: 0 when the output was not zeroed first.
 int gemv_calls = 0;
 int gemm_calls = 0;
+int dot_calls = 0;
 double last_beta = -1;
+
+// The same for the axpy kernel, with the scalar of its last call.
+int axpy_calls = 0;
+double last_scalar = 0;
 
 // The mdspans the kernels take: double elements of rank r, and for matrices a
 // layout BLAS reads directly.
@@ -138,6 +146,34 @@ struct gemm_kernel {
   }
 };
 
+// y = beta y + s x by plain loops: what is left of an outer product once its
+// loops have peeled a row or a column. The scalar comes before the vector, so
+// a call that gave them the other way round would not compile.
+struct axpy_kernel {
+  static constexpr bool value = true;
+  static void operator()(auto &&y, double beta, double s, const auto &x) {
+    ++axpy_calls;
+    last_scalar = s;
+    for (std::size_t i = 0; i < y.extent(0); ++i)
+      y[i] = s * x[i] + (beta == 0.0 ? 0.0 : beta * y[i]);
+  }
+};
+
+// out = beta out + x . y by ddot. The pattern has no output index, so out is
+// a reference to the one result.
+struct dot_kernel {
+  static constexpr bool value = true;
+  static void operator()(double &out, double beta, const dspan<1> auto &x,
+                         const dspan<1> auto &y) {
+    ++dot_calls;
+    last_beta = beta;
+    const int n = int_(x.extent(0)), incx = int_(x.stride(0)),
+              incy = int_(y.stride(0));
+    const double d = ddot_(&n, x.data_handle(), &incx, y.data_handle(), &incy);
+    out = d + (beta == 0.0 ? 0.0 : beta * out);
+  }
+};
+
 // The canonical form of a pattern, which the specializations are for.
 template <bool add, ein::detail::str_ r, ein::detail::str_... s>
 using pattern = typename ein::detail::kernel_help<add, r, s...>::type_t;
@@ -199,6 +235,10 @@ template <>
 struct ein::sum_kernel<pattern<false, "ik", "", "ij", "jk">> : gemm_kernel {};
 template <>
 struct ein::sum_kernel<pattern<true, "ik", "", "ij", "jk">> : gemm_kernel {};
+template <>
+struct ein::sum_kernel<pattern<false, "i", "", "i">> : axpy_kernel {};
+template <>
+struct ein::sum_kernel<pattern<false, "", "i", "i">> : dot_kernel {};
 
 namespace {
 using vec = std::vector<double>;
@@ -413,6 +453,72 @@ void other_patterns() {
   check::near(Bs, As);
 }
 
+// The outer product "ab", "a", "b" has no kernel, but what is left of it once
+// a row or a column is peeled does. Row-major, the loops peel a, which leaves
+// "b", "", "b": a[i] times b, already in canonical order. Column-major, they
+// peel b, which leaves "a", "a", "": a times b[j], which is not, so the kernel
+// gets the inputs swapped, as "a", "", "a".
+static_assert(ein::uses_kernel<false, "ab", "a", "b">());
+using peeled_b =
+    ein::detail::kernel_help_<false, std::array{'a'}, std::array{'a'},
+                              std::array<char, 0>{}>;
+static_assert(peeled_b::order() == "a,,a");
+static_assert(peeled_b::perm == std::array<std::size_t, 2>{1, 0});
+
+void outer_product() {
+  constexpr std::size_t m = 3, n = 4;
+  const vec a = data(m, 0.4), b = data(n, 1.1);
+  vec want(m * n);
+  for (std::size_t i = 0; i < m; ++i)
+    for (std::size_t j = 0; j < n; ++j)
+      want[i * n + j] = a[i] * b[j];
+
+  vec Cs(m * n, 99.0);
+  axpy_calls = 0;
+  ein::sum<"ab", "a", "b">(rmat(Cs.data(), m, n), a, b);
+  check::near(axpy_calls, int_(m)); // one per row
+  check::near(last_scalar, a[m - 1]);
+  check::near(Cs, want);
+
+  Cs.assign(m * n, 99.0);
+  const lmat lC(Cs.data(), m, n);
+  axpy_calls = 0;
+  ein::sum<"ab", "a", "b">(lC, a, b);
+  check::near(axpy_calls, int_(n)); // one per column
+  check::near(last_scalar, b[n - 1]);
+  check::near(rows(lC), want);
+}
+
+// A dot product has no output index, but a kernel still takes it: one ddot,
+// which overwrites the result (beta 0). In "m", "mi", "mi" it is one ddot for
+// each m, once the loops have peeled m.
+void dot_products() {
+  constexpr std::size_t m = 3, n = 5;
+  const vec xs = data(n, 0.6), ys = data(n, 2.3);
+  const crvec x(xs.data(), n), y(ys.data(), n);
+  double want = 0;
+  for (std::size_t i = 0; i < n; ++i)
+    want += xs[i] * ys[i];
+
+  dot_calls = 0;
+  last_beta = -1;
+  check::near(ein::sum<double, "i", "i">(x, y), want);
+  check::near(dot_calls, 1);
+  check::near(last_beta, 0.0);
+
+  const vec As = data(m * n, 0.1), Bs = data(m * n, 1.9);
+  const crmat A(As.data(), m, n), B(Bs.data(), m, n);
+  vec wants(m), out(m, 99.0);
+  for (std::size_t r = 0; r < m; ++r)
+    for (std::size_t i = 0; i < n; ++i)
+      wants[r] += As[r * n + i] * Bs[r * n + i];
+
+  ein::sum<"m", "mi", "mi">(rvec(out.data(), m), A, B);
+  check::near(dot_calls, 1 + int_(m));
+  check::near(last_beta, 0.0);
+  check::near(out, wants);
+}
+
 // ein::uses_kernel tells at compile time whether a kernel takes a pattern, or
 // what is left of it once the loops have peeled some of its indices.
 static_assert(ein::uses_kernel<false, "i", "ij", "j">());
@@ -424,11 +530,15 @@ static_assert(ein::uses_kernel<true, "ik", "ij", "jk">());
 static_assert(ein::uses_kernel<false, "mi", "mij", "mj">());
 static_assert(ein::uses_kernel<true, "bik", "bij", "bjk">());
 
-// No specialization at any level, and an empty output, which never reaches
-// the kernels.
+// A pattern with no output index reaches a kernel too: the dot product
+// itself, or once m is peeled.
+static_assert(ein::uses_kernel<false, "", "i", "i">());
+static_assert(ein::uses_kernel<false, "m", "mi", "mi">());
+
+// No specialization at any level, or none with that add.
 static_assert(not ein::uses_kernel<false, "ij", "ij">());
 static_assert(not ein::uses_kernel<false, "ik", "", "", "ij", "jk">());
-static_assert(not ein::uses_kernel<false, "", "i", "i">());
+static_assert(not ein::uses_kernel<true, "", "i", "i">());
 
 // The kernel against the loops on the same product. A second scalar factor
 // makes a pattern with no specialization, so there ein::sum runs its loops.
@@ -493,6 +603,8 @@ int main() {
   gemm_scaled();
   gemm_batched();
   other_patterns();
+  outer_product();
+  dot_products();
   faster();
   return check::result("einkernel");
 }

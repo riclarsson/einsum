@@ -7,6 +7,8 @@
 //   - an std::mdspan with some indices fixed is a smaller std::mdspan
 //     (index it with [] and .extent(), it is not a range);
 //   - an operand that lacks the index is passed whole.
+// As for ein::sum, the loops follow the layouts, and the inputs must be
+// written in canonical order: f takes them in that order.
 
 #include "ein.h"
 
@@ -105,13 +107,28 @@ void nested_sum() {
   check::near(c, vec{1 * 4 + 3.0 / 4, 2 * 6 + 4.0 / 6});
 }
 
-// The same f object is used for every call, in output order, so a mutable
+// The same f object is used for every call, in loop order, so a mutable
 // lambda keeps its state.
 void stateful_transform() {
   vec b(4);
 
   ein::tra<"i", "i">(b, [n = 0](double) mutable { return ++n; }, vec(4));
   check::near(b, vec{1, 2, 3, 4});
+}
+
+// The loops follow the output's layout, as for ein::sum, so f is called in
+// the order the elements lie in memory, row-major or column-major.
+void layout_order() {
+  using lmat =
+      std::mdspan<double, std::dextents<std::size_t, 2>, std::layout_left>;
+  const auto count = [n = 0](double) mutable { return ++n; };
+  vec Bs(6);
+
+  ein::tra<"ij", "">(mat(Bs.data(), 2, 3), count, 0.0);
+  check::near(Bs, vec{1, 2, 3, 4, 5, 6});
+
+  ein::tra<"ij", "">(lmat(Bs.data(), 2, 3), count, 0.0);
+  check::near(Bs, vec{1, 2, 3, 4, 5, 6});
 }
 
 // ein::tra is constexpr: this runs at compile time.
@@ -133,5 +150,6 @@ int main() {
   whole_and_sliced();
   nested_sum();
   stateful_transform();
+  layout_order();
   return check::result("eintra");
 }
