@@ -2,9 +2,8 @@
 Header-file only [Einstein notation](https://en.wikipedia.org/wiki/Einstein_notation)
 for std::mdspan and std::ranges.  Beyond the standard summation, it also supports transformations.
 
-The header requires C++26 or later, but might need modification.  It is implemented against
-the [reference implementation by the Kokkos team](https://github.com/kokkos/mdspan).
-The required features are an implementation of `std::mdspan` complete with `std::submdspan`.
+The header requires C++26 or later.  The required features are an implementation of
+`std::mdspan` complete with `std::submdspan` (see below if your standard library lacks it).
 
 # How to use
 
@@ -51,24 +50,44 @@ ein::sum<"i", "ij", "j">(b, A, a | std::views::transform([](auto x) {
 ## Matrix-Matrix multiplication
 
 ```cpp
-ein::sum<"pi", "im", "pm">(C, A, B);  // C = A * B;
+ein::sum<"ik", "ij", "jk">(C, A, B);  // C = A * B;
 ```
 
 ## Complicated equation
 
 ```cpp
-ein::tra<"i", "i", "i", "ji", "">(c, [](auto ai, auto bi, auto ATi) {
+ein::tra<"i", "i", "i", "ji">(c, [](auto ai, auto bi, auto ATi) {
   double sumATi{};
   ein::sum<"", "j">(sumATi, ATi);
   return ai * sumATi + bi / sumATi;
-} a, b, A);  // c[i] = a[i] * sum(A.T[i]) + b[i] / sum(A.T[i]);
+}, a, b, A);  // c[i] = a[i] * sum(A.T[i]) + b[i] / sum(A.T[i]);
 ```
+
+`ein::tra` loops over the output's indices only and calls the transform with what is
+left of each operand: a single element of a vector, a smaller `std::mdspan` (index it,
+it is not a range), or the whole operand if it lacks the index.  Above, `ATi` is the
+column `A[:, i]`.
 
 # Fixes that might be required before using the header
 
-The implementation is towards the [reference implementation by the Kokkos team](https://github.com/kokkos/mdspan).
-This defines `std::mdspan` and `std::submdspan` under `experimental/mdspan`.  You should must change the `#include <experimental/mdspan>`
-to point either at the true `<mdspan>` or set up the path to a compatible reference implementation and include that properly.
+The header includes `<mdspan>` and needs a standard library that provides `std::submdspan`.
+It is tested with GCC 16.  Apple clang 21's libc++ lacks `std::submdspan`; there, point the
+include at the [reference implementation by the Kokkos team](https://github.com/kokkos/mdspan) instead.
+
+# Tests
+
+The `test/` folder holds the tests, which double as examples:
+
+- `test/einsum.cpp` covers `ein::sum`: reductions, element-wise products, matrix products,
+  traces and diagonals, outer products, rank-3 contractions, column-major layouts, and more.
+- `test/eintra.cpp` covers `ein::tra`.
+- `test/ein.cpp` is a demo that prints its results.
+
+```sh
+cmake -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
 
 # Origin and differences
 

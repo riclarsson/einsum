@@ -27,7 +27,7 @@ void test_sum() {
   std::println("a .^ 2         = {}", b);
 
   std::println("Method to store the square of square of elements of a vector:");
-  ein::sum<"i", "i", "i">(b, a, b);
+  ein::sum<"i", "i", "i">(b, b, b);
   std::println("a .^ 4         = {}", b);
 
   std::println("You can use ranges to transform results partially:");
@@ -139,9 +139,10 @@ void test_tra() {
   ein::tra<"i", "ij", "j">(
       C,
       [](const auto &x, const auto &y) {
+        // x is the row A[i, :] as a rank-1 std::mdspan, so index it.
         double v{};
-        for (const auto &[xi, yi] : stdv::zip(x, y))
-          v += xi * yi;
+        for (std::size_t j = 0; j < x.extent(0); ++j)
+          v += x[j] * y[j];
         return v;
       },
       A, B);

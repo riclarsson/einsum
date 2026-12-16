@@ -1,15 +1,20 @@
+#pragma once
+
 #include <algorithm>
 #include <array>
+#include <concepts>
+#include <cstddef>
 #include <limits>
 #include <mdspan>
 #include <ranges>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 namespace ein {
+namespace detail {
 namespace stdr = std::ranges;
 
-namespace {
 template <std::size_t N> struct str_ {
   consteval str_(const char (&in)[N]) { stdr::copy_n(in, N, str); }
   char str[N];
@@ -65,7 +70,8 @@ constexpr std::size_t size_(const auto &xf, const auto &...xs) {
                          }) {
       return stdr::size(xf);
     } else {
-      throw "Cannot determine size";
+      static_assert(false, "Cannot determine the size of an index: the first "
+                           "operand that has it needs .extent() or a size");
     }
   } else if constexpr (sizeof...(cs) == 0) {
     return std::numeric_limits<std::size_t>::max();
@@ -172,7 +178,7 @@ constexpr decltype(auto) reddim_(T &&arr, std::size_t i [[maybe_unused]]) {
   }
 }
 
-template <typename T, std::array... cs> T redsum_(const auto &...xs) {
+template <typename T, std::array... cs> constexpr T redsum_(const auto &...xs) {
   if constexpr ((empty_<cs>() and ...)) {
     return (... * static_cast<T>(xs));
   } else {
@@ -221,33 +227,34 @@ constexpr void sum_(auto &&xr, const auto &...xs) {
 }
 
 template <std::array rs, std::array... cs, class Transform>
-constexpr void tra_(auto &&xr, Transform tra, const auto &...xs) {
+constexpr void tra_(auto &&xr, Transform &f, const auto &...xs) {
   if constexpr (empty_<rs>()) {
-    xr = tra(xs...);
+    xr = f(xs...);
   } else if constexpr (constexpr char first_char = char_<rs>();
                        first_char != '\0') {
     const std::size_t n = size_<first_char, rs>(xr);
 
     for (std::size_t i = 0; i < n; i++) {
-      sum_<redrank_<first_char, rs>(), redrank_<first_char, cs>()...>(
-          reddim_<first_char, rs>(xr, i), reddim_<first_char, cs>(xs, i)...);
+      tra_<redrank_<first_char, rs>(), redrank_<first_char, cs>()...>(
+          reddim_<first_char, rs>(xr, i), f, reddim_<first_char, cs>(xs, i)...);
     }
   }
 }
-} // namespace
+} // namespace detail
 
-template <str_ sr, str_... si>
+template <detail::str_ sr, detail::str_... si>
 constexpr void sum(auto &&xr, const auto &...xi)
   requires(sizeof...(si) == sizeof...(xi))
 {
-  sum_<sr.to_array(), si.to_array()...>(std::forward<decltype(xr)>(xr), xi...);
+  detail::sum_<sr.to_array(), si.to_array()...>(std::forward<decltype(xr)>(xr),
+                                                xi...);
 }
 
-template <str_ sr, str_... si, class Transform>
-constexpr void tra(auto &&xr, Transform tra, const auto &...xi)
+template <detail::str_ sr, detail::str_... si, class Transform>
+constexpr void tra(auto &&xr, Transform f, const auto &...xi)
   requires(sizeof...(si) == sizeof...(xi))
 {
-  tra_<sr.to_array(), si.to_array()...>(std::forward<decltype(xr)>(xr),
-                                        std::move(tra), xi...);
+  detail::tra_<sr.to_array(), si.to_array()...>(std::forward<decltype(xr)>(xr),
+                                                f, xi...);
 }
 } // namespace ein
