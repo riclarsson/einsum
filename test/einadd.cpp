@@ -18,6 +18,10 @@ namespace {
 using vec = std::vector<double>;
 using mat = std::mdspan<double, std::dextents<std::size_t, 2>>;
 using cmat = std::mdspan<const double, std::dextents<std::size_t, 2>>;
+using lmat = std::mdspan<double, std::dextents<std::size_t, 2>,
+                         std::layout_left>; // column-major
+using clmat = std::mdspan<const double, std::dextents<std::size_t, 2>,
+                          std::layout_left>;
 
 // Deterministic data with no symmetry, so mixed-up indices change the result.
 vec data(std::size_t n, double seed) {
@@ -28,7 +32,7 @@ vec data(std::size_t n, double seed) {
 }
 
 // A B by plain loops, stored row by row.
-vec product(const cmat &A, const cmat &B) {
+vec product(const auto &A, const auto &B) {
   vec ABs(A.extent(0) * B.extent(1));
   const mat AB(ABs.data(), A.extent(0), B.extent(1));
   for (std::size_t i = 0; i < A.extent(0); ++i)
@@ -91,6 +95,28 @@ void gemm() {
   check::near(Cs, want);
 }
 
+// Column-major operands make the loops run in another order (outermost k);
+// the output's old values must still be kept.
+void column_major() {
+  constexpr std::size_t m = 2, p = 3, n = 4;
+  const vec As = data(m * p, 0.2), Bs = data(p * n, 0.9);
+  const clmat A(As.data(), m, p), B(Bs.data(), p, n);
+  const vec AB = product(A, B);
+
+  vec Cs = data(m * n, 3.3), want(m * n);
+  const lmat C(Cs.data(), m, n);
+  for (std::size_t i = 0; i < m; ++i)
+    for (std::size_t k = 0; k < n; ++k)
+      want[i * n + k] = C[i, k] + AB[i * n + k];
+
+  ein::add<"ik", "ij", "jk">(C, A, B);
+  vec got;
+  for (std::size_t i = 0; i < m; ++i)
+    for (std::size_t k = 0; k < n; ++k)
+      got.push_back(C[i, k]);
+  check::near(got, want);
+}
+
 // ein::add is constexpr: this runs at compile time.
 constexpr std::array<double, 2> constexpr_add() {
   const std::array As{1.0, 2.0, 3.0, 4.0};
@@ -107,5 +133,6 @@ int main() {
   diagonal();
   matmul();
   gemm();
+  column_major();
   return check::result("einadd");
 }

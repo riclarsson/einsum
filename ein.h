@@ -56,11 +56,9 @@ template <char c, std::array cs> consteval std::size_t find_() {
 
 template <char c, std::array cf, std::array... cs>
 constexpr std::size_t size_(const auto &xf, const auto &...xs) {
-  constexpr std::size_t N = cf.size();
+  constexpr std::size_t dim = find_<c, cf>();
 
-  if constexpr (N > 0 and char_<cf>() == c) {
-    constexpr std::size_t dim = find_<c, cf>();
-
+  if constexpr (dim != std::numeric_limits<std::size_t>::max()) {
     if constexpr (requires {
                     { xf.extent(dim) } -> std::integral;
                   }) {
@@ -178,35 +176,132 @@ constexpr decltype(auto) reddim_(T &&arr, std::size_t i [[maybe_unused]]) {
   }
 }
 
-template <typename T, std::array... cs> constexpr T redsum_(const auto &...xs) {
-  if constexpr ((empty_<cs>() and ...)) {
+// Which end of an operand's index string is contiguous in memory.
+enum class layout_ { right, left, unknown };
+
+template <typename T> consteval layout_ layout_of_() {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (requires { typename U::layout_type; }) {
+    if constexpr (std::same_as<typename U::layout_type, std::layout_right>)
+      return layout_::right;
+    else if constexpr (std::same_as<typename U::layout_type, std::layout_left>)
+      return layout_::left;
+    else
+      return layout_::unknown;
+  } else {
+    return layout_::right; // ranges and scalars have rank 0 or 1
+  }
+}
+
+// The distinct indices of all operands in the order they are written: the
+// first `second` characters of `first`.
+template <std::array... cs> consteval auto indices_() {
+  std::array<char, (cs.size() + ... + 0)> idx{};
+  std::size_t n = 0;
+  auto collect = [&](const auto &s) {
+    for (char ch : s)
+      if (std::find(idx.begin(), idx.begin() + n, ch) == idx.begin() + n)
+        idx[n++] = ch;
+  };
+  (collect(cs), ...);
+  return std::pair{idx, n};
+}
+
+// The order to loop over the indices, outermost first, given every operand's
+// index string (the output's first) and layout. The index that is the
+// contiguous dimension of the most operands goes innermost; ties go to the
+// index that is the next-to-contiguous dimension of more operands, and so on.
+// Remaining ties keep the written order, as does everything without layout
+// information.
+template <std::array... cs>
+consteval auto order_(std::array<layout_, sizeof...(cs)> lay) {
+  constexpr auto all = indices_<cs...>();
+  constexpr std::size_t K = all.second;
+  constexpr std::size_t R = std::max({cs.size()..., std::size_t{1}});
+
+  std::array<char, K> idx{};
+  std::copy_n(all.first.begin(), K, idx.begin());
+
+  // score[k][d]: in how many operands index k is the d-th fastest dimension.
+  std::array<std::array<std::size_t, R>, K> score{};
+  std::size_t op = 0;
+  auto rate = [&](const auto &s) {
+    const std::size_t r = s.size();
+    for (std::size_t p = 0; p < r; ++p) {
+      if (r > 1 and lay[op] == layout_::unknown)
+        continue;
+      const std::size_t d = r == 1                     ? 0
+                            : lay[op] == layout_::right ? r - 1 - p
+                                                        : p;
+      const auto k = static_cast<std::size_t>(
+          std::find(idx.begin(), idx.end(), s[p]) - idx.begin());
+      ++score[k][d];
+    }
+    ++op;
+  };
+  (rate(cs), ...);
+
+  // Stable insertion sort: more contiguous indices go last (innermost).
+  std::array<std::size_t, K> perm{};
+  for (std::size_t k = 0; k < K; ++k)
+    perm[k] = k;
+  for (std::size_t a = 1; a < K; ++a)
+    for (std::size_t b = a; b > 0 and score[perm[b]] < score[perm[b - 1]]; --b)
+      std::swap(perm[b], perm[b - 1]);
+
+  std::array<char, K> out{};
+  for (std::size_t k = 0; k < K; ++k)
+    out[k] = idx[perm[k]];
+  return out;
+}
+
+template <std::array order> consteval auto pop_() {
+  std::array<char, order.size() - 1> out{};
+  std::copy(order.begin() + 1, order.end(), out.begin());
+  return out;
+}
+
+// Whether a summed index comes before an output index in the order: then
+// each output element is visited more than once and must be accumulated.
+template <std::array order, std::array rs> consteval bool interleaved_() {
+  bool summed_seen = false;
+  for (char ch : order) {
+    const bool is_out = std::find(rs.begin(), rs.end(), ch) != rs.end();
+    if (is_out and summed_seen)
+      return true;
+    summed_seen = summed_seen or not is_out;
+  }
+  return false;
+}
+
+// Sum over the indices in `order` into a local, then the product of factors.
+template <typename T, std::array order, std::array... cs>
+constexpr T redsum_(const auto &...xs) {
+  if constexpr (empty_<order>()) {
     return (... * static_cast<T>(xs));
   } else {
+    constexpr char c = order[0];
+    const std::size_t n = size_<c, cs...>(xs...);
+
     T sum{};
-
-    if constexpr (constexpr char first_char = char_<cs...>();
-                  first_char != '\0') {
-      const std::size_t n = size_<first_char, cs...>(xs...);
-
-      for (std::size_t i = 0; i < n; ++i) {
-        sum += redsum_<T, redrank_<first_char, cs>()...>(
-            reddim_<first_char, cs>(xs, i)...);
-      }
-    }
-
+    for (std::size_t i = 0; i < n; ++i)
+      sum += redsum_<T, pop_<order>(), redrank_<c, cs>()...>(
+          reddim_<c, cs>(xs, i)...);
     return sum;
   }
 }
 
-// With add, the result is added to the output instead of overwriting it.
-template <bool add, std::array rs, std::array... cs>
+// Loop over the indices in `order` until the output is fully indexed, then
+// sum the remaining (summed) indices with redsum_. With add, the result is
+// added to the output instead of overwriting it.
+template <bool add, std::array order, std::array rs, std::array... cs>
 constexpr void sum_(auto &&xr, const auto &...xs) {
   if constexpr (empty_<rs>()) {
     using T = std::remove_cvref_t<decltype(xr)>;
     if constexpr (add)
-      xr += redsum_<T, cs...>(xs...);
+      xr += redsum_<T, order, cs...>(xs...);
     else
-      xr = redsum_<T, cs...>(xs...);
+      xr = redsum_<T, order, cs...>(xs...);
   }
 
   /*! NOTE:
@@ -219,14 +314,42 @@ constexpr void sum_(auto &&xr, const auto &...xs) {
    * like "mi", "mij", "mj" would end up making use of it.
    */
 
-  else if constexpr (constexpr char first_char = char_<rs>();
-                     first_char != '\0') {
-    const std::size_t n = size_<first_char, rs>(xr);
+  else {
+    constexpr char c = order[0];
+    const std::size_t n = size_<c, rs, cs...>(xr, xs...);
 
-    for (std::size_t i = 0; i < n; i++) {
-      sum_<add, redrank_<first_char, rs>(), redrank_<first_char, cs>()...>(
-          reddim_<first_char, rs>(xr, i), reddim_<first_char, cs>(xs, i)...);
-    }
+    for (std::size_t i = 0; i < n; i++)
+      sum_<add, pop_<order>(), redrank_<c, rs>(), redrank_<c, cs>()...>(
+          reddim_<c, rs>(xr, i), reddim_<c, cs>(xs, i)...);
+  }
+}
+
+// Set every element of the output that has the indices `rs` to zero.
+template <std::array rs> constexpr void zero_(auto &&xr) {
+  if constexpr (empty_<rs>()) {
+    xr = std::remove_cvref_t<decltype(xr)>{};
+  } else {
+    constexpr char c = rs[0];
+    const std::size_t n = size_<c, rs>(xr);
+    for (std::size_t i = 0; i < n; i++)
+      zero_<redrank_<c, rs>()>(reddim_<c, rs>(xr, i));
+  }
+}
+
+// Choose the loop order from the operands' layouts and run the loops. If a
+// summed index ends up outside an output index, each output element is
+// visited more than once, so the output is zeroed and accumulated into.
+template <bool add, std::array rs, std::array... cs>
+constexpr void run_(auto &&xr, const auto &...xs) {
+  constexpr auto order = order_<rs, cs...>(
+      {layout_of_<decltype(xr)>(), layout_of_<decltype(xs)>()...});
+
+  if constexpr (interleaved_<order, rs>()) {
+    if constexpr (not add)
+      zero_<rs>(xr);
+    sum_<true, order, rs, cs...>(xr, xs...);
+  } else {
+    sum_<add, order, rs, cs...>(xr, xs...);
   }
 }
 
@@ -250,7 +373,7 @@ template <detail::str_ sr, detail::str_... si>
 constexpr void sum(auto &&xr, const auto &...xi)
   requires(sizeof...(si) == sizeof...(xi))
 {
-  detail::sum_<false, sr.to_array(), si.to_array()...>(
+  detail::run_<false, sr.to_array(), si.to_array()...>(
       std::forward<decltype(xr)>(xr), xi...);
 }
 
@@ -259,7 +382,7 @@ template <detail::str_ sr, detail::str_... si>
 constexpr void add(auto &&xr, const auto &...xi)
   requires(sizeof...(si) == sizeof...(xi))
 {
-  detail::sum_<true, sr.to_array(), si.to_array()...>(
+  detail::run_<true, sr.to_array(), si.to_array()...>(
       std::forward<decltype(xr)>(xr), xi...);
 }
 

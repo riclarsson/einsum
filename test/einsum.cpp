@@ -20,9 +20,14 @@
 
 namespace {
 using vec = std::vector<double>;
-using mat = std::mdspan<double, std::dextents<std::size_t, 2>>;
-using cmat = std::mdspan<const double, std::dextents<std::size_t, 2>>;
-using cten = std::mdspan<const double, std::dextents<std::size_t, 3>>;
+using ext2 = std::dextents<std::size_t, 2>;
+using ext3 = std::dextents<std::size_t, 3>;
+using mat = std::mdspan<double, ext2>;
+using cmat = std::mdspan<const double, ext2>;
+using cten = std::mdspan<const double, ext3>;
+using lmat = std::mdspan<double, ext2, std::layout_left>; // column-major
+using clmat = std::mdspan<const double, ext2, std::layout_left>;
+using clten = std::mdspan<const double, ext3, std::layout_left>;
 
 // Deterministic data with no symmetry, so mixed-up indices change the result.
 vec data(std::size_t n, double seed) {
@@ -30,6 +35,32 @@ vec data(std::size_t n, double seed) {
   for (std::size_t i = 0; i < n; ++i)
     v[i] = std::cos(seed + 0.7 * static_cast<double>(i));
   return v;
+}
+
+// The elements of a rank-2 std::mdspan row by row, whatever its layout.
+vec rows(const auto &M) {
+  vec v;
+  for (std::size_t i = 0; i < M.extent(0); ++i)
+    for (std::size_t j = 0; j < M.extent(1); ++j)
+      v.push_back(M[i, j]);
+  return v;
+}
+
+// A B by plain loops, row by row.
+vec matmul_ref(const auto &A, const auto &B) {
+  vec C(A.extent(0) * B.extent(1));
+  for (std::size_t i = 0; i < A.extent(0); ++i)
+    for (std::size_t j = 0; j < A.extent(1); ++j)
+      for (std::size_t k = 0; k < B.extent(1); ++k)
+        C[i * B.extent(1) + k] += A[i, j] * B[j, k];
+  return C;
+}
+
+// C = A B into an output over Cs that first holds junk; C row by row.
+vec matmul_into(vec &Cs, const auto &C, const auto &A, const auto &B) {
+  std::ranges::fill(Cs, 999.0);
+  ein::sum<"ik", "ij", "jk">(C, A, B);
+  return rows(C);
 }
 
 // x = sum_i a_i, and the dot products sum_i a_i a_i and sum_i a_i a_i a_i.
@@ -247,6 +278,63 @@ void column_major() {
   check::near(b, vec{321, 654});
 }
 
+// The loops run in an order that suits the operands' layouts (see
+// loop_order below); the result must not depend on it. Each output starts
+// with junk: when a summed index is looped outside an output index, the
+// output is zeroed first and accumulated into.
+void layouts() {
+  constexpr std::size_t m = 3, p = 4, n = 5;
+  const vec As = data(m * p, 0.2), Bs = data(p * n, 0.9);
+  const cmat A(As.data(), m, p), B(Bs.data(), p, n);
+  const clmat AL(As.data(), m, p), BL(Bs.data(), p, n);
+  vec Cs(m * n);
+  const mat C(Cs.data(), m, n);
+  const lmat CL(Cs.data(), m, n);
+
+  check::near(matmul_into(Cs, C, A, B), matmul_ref(A, B));
+  check::near(matmul_into(Cs, CL, AL, BL), matmul_ref(AL, BL));
+  check::near(matmul_into(Cs, CL, A, BL), matmul_ref(A, BL));
+  check::near(matmul_into(Cs, C, AL, B), matmul_ref(AL, B));
+
+  // layout_stride has no fixed contiguous end, so it adds no preference.
+  const std::layout_stride::mapping<ext2> by_columns(ext2(m, p),
+                                                     std::array{1uz, m});
+  const std::mdspan<const double, ext2, std::layout_stride> AS(As.data(),
+                                                               by_columns);
+  check::near(matmul_into(Cs, C, AS, B), matmul_ref(AL, B));
+}
+
+// R_il = sum_jk T_ijk U_jkl with everything column-major.
+void rank3_column_major() {
+  constexpr std::size_t ni = 2, nj = 3, nk = 4, nl = 2;
+  const vec Ts = data(ni * nj * nk, 0.3), Us = data(nj * nk * nl, 2.9);
+  const clten T(Ts.data(), ni, nj, nk);
+  const clten U(Us.data(), nj, nk, nl);
+
+  vec want(ni * nl);
+  for (std::size_t i = 0; i < ni; ++i)
+    for (std::size_t j = 0; j < nj; ++j)
+      for (std::size_t k = 0; k < nk; ++k)
+        for (std::size_t l = 0; l < nl; ++l)
+          want[i * nl + l] += T[i, j, k] * U[j, k, l];
+
+  vec Rs(ni * nl, 999.0);
+  const lmat R(Rs.data(), ni, nl);
+  ein::sum<"il", "ijk", "jkl">(R, T, U);
+  check::near(rows(R), want);
+}
+
+// D_ii = sum_j A_ij x_j, column-major: only the diagonal is zeroed and
+// written, the rest of D keeps its values.
+void diagonal_column_major() {
+  const vec As{1, 3, 2, 4}; // [[1, 2], [3, 4]] by columns
+  vec Ds{7, 7, 7, 7};
+
+  ein::sum<"ii", "ij", "j">(lmat(Ds.data(), 2, 2), clmat(As.data(), 2, 2),
+                            vec{1, 10});
+  check::near(Ds, vec{21, 7, 7, 43});
+}
+
 // The output's type is the accumulator: integers and complex numbers work.
 void value_types() {
   const std::vector<int> a{1, 2, 3, 4};
@@ -260,6 +348,28 @@ void value_types() {
   ein::sum<"", "i", "i">(w, z, z); // (1+i)^2 + (2-i)^2
   check::near(w, cd{3, -2});
 }
+
+// The loop order chosen for the operands' layouts, outermost first: the index
+// that is the contiguous dimension of the most operands goes innermost. This
+// uses ein::detail, which is not part of the interface.
+template <class... X> struct types {};
+
+template <ein::detail::str_... s, class... X>
+consteval auto loop_order(types<X...>) {
+  return ein::detail::order_<s.to_array()...>(
+      {ein::detail::layout_of_<X>()...});
+}
+
+static_assert(loop_order<"ik", "ij", "jk">(types<mat, cmat, cmat>{}) ==
+              std::array{'i', 'j', 'k'});
+static_assert(loop_order<"ik", "ij", "jk">(types<lmat, clmat, clmat>{}) ==
+              std::array{'k', 'j', 'i'});
+static_assert(loop_order<"i", "ij", "j">(types<vec, cmat, vec>{}) ==
+              std::array{'i', 'j'});
+static_assert(loop_order<"i", "ij", "j">(types<vec, clmat, vec>{}) ==
+              std::array{'j', 'i'});
+static_assert(loop_order<"bi", "bij", "j">(types<mat, cten, vec>{}) ==
+              std::array{'b', 'i', 'j'});
 
 // ein::sum is constexpr: these run at compile time.
 constexpr double constexpr_dot() {
@@ -294,6 +404,9 @@ int main() {
   broadcast();
   rank3();
   column_major();
+  layouts();
+  rank3_column_major();
+  diagonal_column_major();
   value_types();
   return check::result("einsum");
 }

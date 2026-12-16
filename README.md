@@ -64,6 +64,16 @@ ein::sum<"ij", "", "ij">(C, beta, C);            // C = beta * C;
 ein::add<"ik", "", "ij", "jk">(C, alpha, A, B);  // C += alpha * A * B;
 ```
 
+## Loop order and in-place use
+
+`ein::sum` and `ein::add` choose the loop order at compile time from the `std::mdspan` layouts
+(`std::layout_right` or `std::layout_left`), so that the innermost loop runs along contiguous memory.
+Other layouts, such as `std::layout_stride`, keep the order the indices are written in.
+
+When that order puts a summed index outside an output index, `ein::sum` sets the output to zero first
+and then adds to it.  An output can therefore also be an input only when nothing is summed, as in
+`ein::sum<"i", "i", "i">(b, b, b)`.
+
 ## Complicated equation
 
 ```cpp
