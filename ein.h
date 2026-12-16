@@ -162,7 +162,6 @@ template <char c, std::array cs, typename T> constexpr decltype(auto) reddim_(T 
   }
 }
 
-//! The element type of an operand.
 template <typename X> consteval auto elem_() {
   using U = std::remove_cvref_t<X>;
   if constexpr (requires { typename U::extents_type; })
@@ -173,10 +172,9 @@ template <typename X> consteval auto elem_() {
     return std::type_identity<U>{};
 }
 
-//! Helper wrapping elem_() to get the type directly.
+//! The element type of an operand.
 template <typename X> using elem_t = typename decltype(elem_<X>())::type;
 
-//! The type products are computed and summed in.
 template <typename T, typename... X> consteval auto acc_() {
   if constexpr (requires { typename std::common_type_t<T, elem_t<X>...>; })
     return std::type_identity<std::common_type_t<T, elem_t<X>...>>{};
@@ -184,10 +182,9 @@ template <typename T, typename... X> consteval auto acc_() {
     return std::type_identity<T>{};
 }
 
-//! Helper wrapping acc_() to get the type directly.
+//! The type products are computed and summed in.
 template <typename T, typename... X> using acc_t = typename decltype(acc_<T, X...>())::type;
 
-//! Whether X is a std::mdspan.
 template <typename X> constexpr bool                                     is_mdspan_                          = false;
 template <typename T, typename E, typename L, typename A> constexpr bool is_mdspan_<std::mdspan<T, E, L, A>> = true;
 
@@ -200,7 +197,6 @@ template <typename X, std::size_t r>
 concept input_ = (r == 0 and not stdr::range<X> and not is_mdspan_<std::remove_cvref_t<X>>) or
                  (r == 1 and stdr::random_access_range<X>) or (r > 0 and mdspan_<X, r>);
 
-//! The type an element of an operand is assigned through.
 template <typename X> consteval auto ref_() {
   using U = std::remove_cvref_t<X>;
   if constexpr (is_mdspan_<U>)
@@ -211,7 +207,7 @@ template <typename X> consteval auto ref_() {
     return std::type_identity<X>{};
 }
 
-//! Helper wrapping ref_() to get the type directly.
+//! The type an element of an operand is assigned through.
 template <typename X> using ref_t = typename decltype(ref_<X>())::type;
 
 //! An input_ whose elements can be assigned.
@@ -546,8 +542,9 @@ template <typename help, typename A, bool add> void kernel_(auto &&xr, const aut
 //! Loop over `order` until the output is indexed, then sum the rest.
 template <typename A, bool add, std::array order, std::array rs, std::array... cs>
 constexpr void sum_(auto &&xr, const auto &b, const auto &...xs) {
+
   /*! NOTE:
-   * Here is a place to add optimizations
+   * Here is where to add optimizations
    * for specific cases, such as copy, matmul, etc.
    * For instance, any "i", "ij", "j" pattern is a
    * matrix-vector multiplication.
