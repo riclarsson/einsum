@@ -391,18 +391,25 @@ constexpr T redsum_(const auto &...xs) {
   }
 }
 
+//! The scale of the output when there is none: ein::sum and ein::add.
+struct one_ {};
+
 //! Loop over the indices in `order` until the output is fully indexed, then
 //! sum the remaining (summed) indices with redsum_. With add, the result is
-//! added to the output instead of overwriting it.
+//! added to the output, scaled by b first unless b is one_, instead of
+//! overwriting it.
 template <typename A, bool add, std::array order, std::array rs,
           std::array... cs>
-constexpr void sum_(auto &&xr, const auto &...xs) {
+constexpr void sum_(auto &&xr, const auto &b, const auto &...xs) {
   if constexpr (empty_<rs>()) {
     using T = std::remove_cvref_t<decltype(xr)>;
-    if constexpr (add)
+    if constexpr (not add)
+      xr = static_cast<T>(redsum_<A, order, cs...>(xs...));
+    else if constexpr (std::same_as<std::remove_cvref_t<decltype(b)>, one_>)
       xr = static_cast<T>(static_cast<A>(xr) + redsum_<A, order, cs...>(xs...));
     else
-      xr = static_cast<T>(redsum_<A, order, cs...>(xs...));
+      xr = static_cast<T>(static_cast<A>(b) * static_cast<A>(xr) +
+                          redsum_<A, order, cs...>(xs...));
   }
 
   /*! NOTE:
@@ -421,7 +428,7 @@ constexpr void sum_(auto &&xr, const auto &...xs) {
 
     for (std::size_t i = 0; i < n; i++)
       sum_<A, add, pop_<order>(), redrank_<c, rs>(), redrank_<c, cs>()...>(
-          reddim_<c, rs>(xr, i), reddim_<c, cs>(xs, i)...);
+          reddim_<c, rs>(xr, i), b, reddim_<c, cs>(xs, i)...);
   }
 }
 
@@ -437,24 +444,44 @@ template <std::array rs> constexpr void zero_(auto &&xr) {
   }
 }
 
+//! Multiply every element of the output that has the indices `rs` by b.
+template <std::array rs> constexpr void scale_(auto &&xr, const auto &b) {
+  if constexpr (empty_<rs>()) {
+    using T = std::remove_cvref_t<decltype(xr)>;
+    xr = static_cast<T>(static_cast<T>(b) * xr);
+  } else {
+    constexpr char c = rs[0];
+    const std::size_t n = size_<c, rs>(xr);
+    for (std::size_t i = 0; i < n; i++)
+      scale_<redrank_<c, rs>()>(reddim_<c, rs>(xr, i), b);
+  }
+}
+
 //! Choose the loop order from the operands' layouts and run the loops.
+//! b scales the output in an add; it is one_ when there is no scale.
 template <bool add, std::array rs, std::array... cs>
-constexpr void run_(auto &&xr, const auto &...xs) {
+constexpr void run_(auto &&xr, const auto &b, const auto &...xs) {
   constexpr auto order = order_<rs, cs...>(
       {layout_of_<decltype(xr)>(), layout_of_<decltype(xs)>()...});
 
   using T = elem_t<decltype(xr)>;
-  using A = acc_t<T, decltype(xs)...>;
+  using B = std::remove_cvref_t<decltype(b)>;
+  constexpr bool scaled = not std::same_as<B, one_>;
+  // A scale is a factor like the inputs, so its type joins the common type.
+  using A = std::conditional_t<scaled, acc_t<T, B, decltype(xs)...>,
+                               acc_t<T, decltype(xs)...>>;
 
   if constexpr (not interleaved_<order, rs>()) {
-    sum_<A, add, order, rs, cs...>(xr, xs...);
+    sum_<A, add, order, rs, cs...>(xr, b, xs...);
   } else if constexpr (std::same_as<A, T>) {
     if constexpr (not add)
       zero_<rs>(xr);
-    sum_<A, true, order, rs, cs...>(xr, xs...);
+    else if constexpr (scaled)
+      scale_<rs>(xr, b);
+    sum_<A, true, order, rs, cs...>(xr, one_{}, xs...);
   } else {
     // Summing in the output would narrow every term: sum in A instead.
-    sum_<A, add, outputs_first_<order, rs>(), rs, cs...>(xr, xs...);
+    sum_<A, add, outputs_first_<order, rs>(), rs, cs...>(xr, b, xs...);
   }
 }
 
@@ -483,7 +510,7 @@ constexpr void sum(auto &&xr, const auto &...xi)
            (detail::input_<decltype(xi), si.size()> and ...))
 {
   detail::run_<false, sr.to_array(), si.to_array()...>(
-      std::forward<decltype(xr)>(xr), xi...);
+      std::forward<decltype(xr)>(xr), detail::one_{}, xi...);
 }
 
 //! As ein::sum with an empty output string, but returns the result as a T:
@@ -494,7 +521,8 @@ constexpr T sum(const auto &...xi)
            (detail::input_<decltype(xi), si.size()> and ...))
 {
   T x{};
-  detail::run_<false, std::array<char, 0>{}, si.to_array()...>(x, xi...);
+  detail::run_<false, std::array<char, 0>{}, si.to_array()...>(
+      x, detail::one_{}, xi...);
   return x;
 }
 
@@ -506,7 +534,22 @@ constexpr void add(auto &&xr, const auto &...xi)
            (detail::input_<decltype(xi), si.size()> and ...))
 {
   detail::run_<true, sr.to_array(), si.to_array()...>(
-      std::forward<decltype(xr)>(xr), xi...);
+      std::forward<decltype(xr)>(xr), detail::one_{}, xi...);
+}
+
+//! As ein::add, but scales the output by b first: out = b * out + in1 * ...
+//! The scale is a value, so ein::add<"i", "ij", "j">(y, b, C, x) is
+//! y = b * y + C * x, while ein::add<"i", "", "ij", "j">(y, a, C, x) is
+//! y += a * C * x: the "" is all that tells them apart.
+template <detail::str_ sr, detail::str_... si>
+constexpr void add(auto &&xr, const auto &b, const auto &...xi)
+  requires(sizeof...(si) == sizeof...(xi) and
+           detail::output_<decltype(xr), sr.size()> and
+           detail::input_<decltype(b), 0> and
+           (detail::input_<decltype(xi), si.size()> and ...))
+{
+  detail::run_<true, sr.to_array(), si.to_array()...>(
+      std::forward<decltype(xr)>(xr), b, xi...);
 }
 
 //! Store in each element of xr the result of f on what is left of the inputs.
