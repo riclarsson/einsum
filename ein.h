@@ -7,6 +7,8 @@
 #include <limits>
 #include <mdspan>
 #include <ranges>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -334,9 +336,6 @@ template <typename T, std::array order, std::array... cs> constexpr T redsum_(co
   }
 }
 
-//! A pattern as kernels see it: add, and its renamed, joined index strings.
-template <bool add, std::array pattern> struct pattern_ {};
-
 //! The canonical form, its order of the inputs, and the pattern in it.
 template <std::size_t N, std::size_t K> struct canonical_t {
   std::array<char, N>        pattern{};
@@ -345,13 +344,14 @@ template <std::size_t N, std::size_t K> struct canonical_t {
 };
 
 //! The canonical form of a pattern, built greedily one input at a time.
-template <std::array rs, std::array... cs> consteval auto canonical_() {
+template <std::size_t R, std::size_t... C>
+consteval auto canonical_(const std::array<char, R> &rs, const std::array<char, C> &...cs) {
   constexpr std::size_t K = sizeof...(cs);
-  constexpr std::size_t M = std::max({std::size_t{0}, cs.size()...});
-  constexpr std::size_t N = rs.size() + (std::size_t{0} + ... + (1 + cs.size()));
+  constexpr std::size_t M = std::max({std::size_t{0}, C...});
+  constexpr std::size_t N = R + (std::size_t{0} + ... + (1 + C));
 
   std::array<std::array<char, M>, K> in{};
-  const std::array<std::size_t, K>   size{cs.size()...};
+  const std::array<std::size_t, K>   size{C...};
   std::size_t                        k = 0;
   (stdr::copy(cs, in[k++].begin()), ...);
 
@@ -433,87 +433,131 @@ template <std::array rs, std::array... cs> consteval auto canonical_() {
   return best;
 }
 
+//! What to write instead when the inputs are not in canonical order.
+template <std::size_t N, std::size_t R, std::size_t... C>
+consteval auto order_message_(const std::array<char, N> &written,
+                              const std::array<char, R> &rs,
+                              const std::array<char, C> &...cs) {
+  constexpr std::string_view                          head = "ein: the inputs of ";
+  constexpr std::string_view                          tail = " are not in canonical order; write them as ";
+  std::array<char, head.size() + N + tail.size() + N> out{};
+  auto                                                it = stdr::copy(head, out.begin()).out;
+  it                                                     = stdr::copy(rs, it).out;
+  ((*it++ = ',', it = stdr::copy(cs, it).out), ...);
+  it = stdr::copy(tail, it).out;
+  stdr::copy(written, it);
+  return out;
+}
+
+//! Not constexpr: calling it fails a constant evaluation without exceptions.
+inline void inputs_not_in_canonical_order_() {}
+
+//! A pattern as kernels see it: add, and its renamed, joined index strings.
+template <std::size_t N> struct pattern_ {
+  bool                add{};
+  std::array<char, N> form{};
+
+  //! The pattern {add, out, in...}, which must be written in canonical order.
+  template <std::size_t R, std::size_t... C> consteval pattern_(bool a, const char (&rs)[R], const char (&...cs)[C])
+      : add{a} {
+    const auto c = canonical_(str_<R>{rs}.to_array(), str_<C>{cs}.to_array()...);
+    form         = c.pattern;
+    for (std::size_t k = 0; k < sizeof...(C); ++k) {
+      if (c.perm[k] == k) continue;
+#if defined(__cpp_exceptions)
+      const auto message = order_message_(c.written, str_<R>{rs}.to_array(), str_<C>{cs}.to_array()...);
+      throw std::logic_error(std::string(message.data(), message.size()));
+#else
+      inputs_not_in_canonical_order_();
+#endif
+    }
+  }
+
+  //! The pattern from add and its canonical form.
+  consteval pattern_(bool a, const std::array<char, N> &s) : add{a}, form{s} {}
+};
+
+//! The size of the canonical form of {add, out, in...}.
+template <std::size_t R, std::size_t... C> pattern_(bool, const char (&rs)[R], const char (&...cs)[C])
+    -> pattern_<R - 1 + (std::size_t{0} + ... + C)>;
+
+//! The canonical form of a pattern, as in "a,ab,b".
+template <std::size_t N> constexpr std::string_view form_(const pattern_<N> &p) { return {p.form.data(), N}; }
+
+//! "ein: sum_kernel<{add, "out", "in", ...}>", then tail.
+template <bool add, std::size_t K, std::size_t N, std::size_t T>
+consteval auto kernel_message_(const std::array<char, N> &written, const char (&tail)[T]) {
+  constexpr std::string_view                                                        yes  = "ein: sum_kernel<{true, \"";
+  constexpr std::string_view                                                        no   = "ein: sum_kernel<{false, \"";
+  constexpr std::string_view                                                        head = add ? yes : no;
+  constexpr std::string_view                                                        comma = "\", \"";
+  constexpr std::string_view                                                        close = "\"}>";
+  std::array<char, head.size() + N + (comma.size() - 1) * K + close.size() + T - 1> out{};
+  auto it = stdr::copy(head, out.begin()).out;
+  for (char c : written) {
+    if (c == ',')
+      it = stdr::copy(comma, it).out;
+    else
+      *it++ = c;
+  }
+  it = stdr::copy(close, it).out;
+  stdr::copy_n(tail, T - 1, it);
+  return out;
+}
+
 //! The canonical form of a pattern and its messages, for kernels and checks.
 template <bool add, std::array rs, std::array... cs> struct kernel_help_ {
-  static constexpr auto canonical                              = canonical_<rs, cs...>();
-  using type_t                                                 = pattern_<add, canonical.pattern>;
+  static constexpr auto                                   canonical = canonical_(rs, cs...);
+  static constexpr pattern_<canonical.pattern.size()>     key{add, canonical.pattern};
   static constexpr std::array<std::size_t, sizeof...(cs)> perm = canonical.perm;
-
-  //! The canonical form, as in "a,ab,b".
-  static constexpr std::string_view pattern() { return {canonical.pattern.data(), canonical.pattern.size()}; }
 
   //! The pattern as written, with the inputs in the order kernels take them.
   static constexpr std::string_view order() { return {canonical.written.data(), canonical.written.size()}; }
 
-  static constexpr bool is_canonical = [] {
-    for (std::size_t k = 0; k < perm.size(); ++k)
-      if (perm[k] != k) return false;
-    return true;
-  }();
-
-  static constexpr auto message_ = [] {
-    constexpr std::string_view                          head = "ein: the inputs of ", tail =
-                                                                                          " are not in canonical order; write "
-                                                                                          "them as ";
-    constexpr std::size_t                               N    = canonical.written.size();
-    std::array<char, head.size() + N + tail.size() + N> out{};
-    auto                                                it = stdr::copy(head, out.begin()).out;
-    it                                                     = stdr::copy(rs, it).out;
-    ((*it++ = ',', it = stdr::copy(cs, it).out), ...);
-    it = stdr::copy(tail, it).out;
-    stdr::copy(canonical.written, it);
-    return out;
-  }();
-
-  //! What to write instead when the inputs are not in canonical order.
-  static constexpr std::string_view message() { return {message_.data(), message_.size()}; }
-
-  static constexpr auto call_message_ = [] {
-    constexpr std::string_view yes   = "ein: sum_kernel<kernel_help<true, \"";
-    constexpr std::string_view no    = "ein: sum_kernel<kernel_help<false, \"";
-    constexpr std::string_view head  = add ? yes : no;
-    constexpr std::string_view comma = "\", \"";
-    constexpr std::string_view tail =
-        "\">::type_t> has value true but cannot "
-        "be called as operator()(out, beta, "
-        "in...) with these operands";
-    constexpr std::size_t                                  N    = canonical.written.size();
-    constexpr std::size_t                                  grow = (comma.size() - 1) * sizeof...(cs);
-    std::array<char, head.size() + N + grow + tail.size()> out{};
-    auto                                                   it = stdr::copy(head, out.begin()).out;
-    for (char c : canonical.written) {
-      if (c == ',')
-        it = stdr::copy(comma, it).out;
-      else
-        *it++ = c;
-    }
-    stdr::copy(tail, it);
-    return out;
-  }();
+  static constexpr auto call_message_ = kernel_message_<add, sizeof...(cs)>(
+      canonical.written, " has value true but cannot be called as operator()(out, beta, in...) with these operands");
 
   //! What to say when the kernel for this pattern cannot take the operands.
   static constexpr std::string_view call_message() { return {call_message_.data(), call_message_.size()}; }
+
+  static constexpr auto static_message_ =
+      kernel_message_<add, sizeof...(cs)>(canonical.written, " has value true but its operator() is not static");
+
+  //! What to say when the kernel's operator() is not static.
+  static constexpr std::string_view static_message() { return {static_message_.data(), static_message_.size()}; }
 };
 
-//! Fails to compile, saying how to fix it, unless the inputs are canonical.
-template <std::array rs, std::array... cs> consteval void in_order_() {
-  using help = kernel_help_<false, rs, cs...>;
-  static_assert(help::is_canonical, help::message());
-}
-
-//! kernel_help_ for a pattern written in canonical order.
-template <bool add, std::array rs, std::array... cs> struct kernel_help_in_order_ : kernel_help_<add, rs, cs...> {
-  static_assert(kernel_help_<add, rs, cs...>::is_canonical, kernel_help_<add, rs, cs...>::message());
-};
-
-//! kernel_help_ from string literals, written in canonical order.
-template <bool add, str_ rs, str_... cs> using kernel_help =
-    kernel_help_in_order_<add, rs.to_array(), cs.to_array()...>;
 }  // namespace detail
 
-//! A fast path for a pattern: specialize with value true and an operator().
-template <typename Pattern> struct sum_kernel {
+//! A fast path: specialize with value true and a static operator().
+template <detail::pattern_ P> struct sum_kernel {
   static constexpr bool value = false;
+};
+
+//! A sum_kernel from Impl, whose operator() takes the inputs as written here.
+template <class Impl, bool add, detail::str_ rs, detail::str_... cs> struct reorder_kernel {
+  using help                         = detail::kernel_help_<add, rs.to_array(), cs.to_array()...>;
+  static constexpr bool value        = true;
+  static constexpr auto reorder_key_ = help::key;
+  static constexpr auto from         = [] {
+    std::array<std::size_t, sizeof...(cs)> out{};
+    for (std::size_t j = 0; j < out.size(); ++j) out[help::perm[j]] = j;
+    return out;
+  }();
+
+  //! Call Impl with the inputs in, given in canonical order, in the order written.
+  template <std::size_t... k> static void call_(std::index_sequence<k...>, auto &&out, const auto &beta, const auto &in)
+      requires requires { std::declval<Impl &>()(out, beta, std::get<from[k]>(in)...); } {
+    constexpr bool is_static = requires { Impl::operator()(out, beta, std::get<from[k]>(in)...); };
+    static_assert(is_static, "ein: the operator() of the Impl of ein::reorder_kernel is not static");
+    if constexpr (is_static) Impl::operator()(out, beta, std::get<from[k]>(in)...);
+  }
+
+  //! The kernel: the inputs come in canonical order and go to Impl as written.
+  static void operator()(auto &&out, const auto &beta, const auto &...in)
+      requires requires { call_(std::index_sequence_for<decltype(in)...>{}, out, beta, std::tie(in...)); } {
+    call_(std::index_sequence_for<decltype(in)...>{}, out, beta, std::tie(in...));
+  }
 };
 
 namespace detail {
@@ -523,7 +567,7 @@ struct one_ {};
 
 //! Call the sum_kernel of help with the output, its scale and the inputs.
 template <typename help, typename A, bool add> void kernel_(auto &&xr, const auto &b, const auto &...xs) {
-  using kernel = sum_kernel<typename help::type_t>;
+  using kernel = sum_kernel<help::key>;
 
   A beta{};
   if constexpr (add and std::same_as<std::remove_cvref_t<decltype(b)>, one_>)
@@ -531,30 +575,31 @@ template <typename help, typename A, bool add> void kernel_(auto &&xr, const aut
   else if constexpr (add)
     beta = static_cast<A>(b);
 
+  constexpr bool own = [] {
+    if constexpr (requires { kernel::reorder_key_; })
+      return std::same_as<sum_kernel<kernel::reorder_key_>, kernel>;
+    else
+      return true;
+  }();
+  static_assert(own, "ein: the pattern of ein::reorder_kernel is not that of the sum_kernel it is a base of");
+
   const auto in = std::tie(xs...);
   [&]<std::size_t... k>(std::index_sequence<k...>) {
-    constexpr bool callable = requires { kernel{}(xr, beta, std::get<help::perm[k]>(in)...); };
-    static_assert(callable, help::call_message());
-    if constexpr (callable) kernel{}(xr, beta, std::get<help::perm[k]>(in)...);
+    constexpr bool is_static = requires { kernel::operator()(xr, beta, std::get<help::perm[k]>(in)...); };
+    constexpr bool callable  = requires { std::declval<kernel &>()(xr, beta, std::get<help::perm[k]>(in)...); };
+    if constexpr (own) {
+      static_assert(callable, help::call_message());
+      static_assert(is_static or not callable, help::static_message());
+      if constexpr (is_static) kernel::operator()(xr, beta, std::get<help::perm[k]>(in)...);
+    }
   }(std::make_index_sequence<sizeof...(xs)>{});
 }
 
 //! Loop over `order` until the output is indexed, then sum the rest.
 template <typename A, bool add, std::array order, std::array rs, std::array... cs>
 constexpr void sum_(auto &&xr, const auto &b, const auto &...xs) {
-
-  /*! NOTE:
-   * Here is where to add optimizations
-   * for specific cases, such as copy, matmul, etc.
-   * For instance, any "i", "ij", "j" pattern is a
-   * matrix-vector multiplication.
-   *
-   * So if an optimization is implemented, patterns
-   * like "mi", "mij", "mj" would end up making use of it.
-   */
-
   using help = kernel_help_<add, rs, cs...>;
-  if constexpr (sum_kernel<typename help::type_t>::value) {
+  if constexpr (sum_kernel<help::key>::value) {
     if !consteval {
       kernel_<help, A, add>(xr, b, xs...);
       return;
@@ -612,7 +657,7 @@ template <bool add, std::array rs, std::array... cs> constexpr void run_(auto &&
   using A               = std::conditional_t<scaled, acc_t<T, B, decltype(xs)...>, acc_t<T, decltype(xs)...>>;
 
   using help = kernel_help_<add, rs, cs...>;
-  if constexpr (sum_kernel<typename help::type_t>::value) {
+  if constexpr (sum_kernel<help::key>::value) {
     if !consteval {
       kernel_<help, A, add>(xr, b, xs...);
       return;
@@ -642,7 +687,7 @@ template <std::array rs, std::array... cs> consteval auto all_() {
 
 //! Whether a sum_kernel takes the pattern once some of todo are peeled off.
 template <bool add, std::array todo, std::array rs, std::array... cs> consteval bool reaches_() {
-  if constexpr (sum_kernel<typename kernel_help_<add, rs, cs...>::type_t>::value) {
+  if constexpr (sum_kernel<kernel_help_<add, rs, cs...>::key>::value) {
     return true;
   } else if constexpr (empty_<rs>() or empty_<todo>()) {
     return false;
@@ -731,14 +776,12 @@ constexpr void tra_(auto &&xr, Transform &f, const auto &...xs) {
 template <detail::str_ sr, detail::str_... si> constexpr void sum(auto &&xr, const auto &...xi)
     requires(sizeof...(si) == sizeof...(xi) and detail::output_<decltype(xr), sr.size()> and
              (detail::input_<decltype(xi), si.size()> and ...)) {
-  detail::in_order_<sr.to_array(), si.to_array()...>();
   detail::run_<false, sr.to_array(), si.to_array()...>(std::forward<decltype(xr)>(xr), detail::one_{}, xi...);
 }
 
 //! As ein::sum with an empty output string, but returns the result as a T.
 template <typename T, detail::str_... si> constexpr T sum(const auto &...xi)
     requires(sizeof...(si) == sizeof...(xi) and (detail::input_<decltype(xi), si.size()> and ...)) {
-  detail::in_order_<std::array<char, 0>{}, si.to_array()...>();
   T x{};
   detail::run_<false, std::array<char, 0>{}, si.to_array()...>(x, detail::one_{}, xi...);
   return x;
@@ -748,7 +791,6 @@ template <typename T, detail::str_... si> constexpr T sum(const auto &...xi)
 template <detail::str_ sr, detail::str_... si> constexpr void add(auto &&xr, const auto &...xi)
     requires(sizeof...(si) == sizeof...(xi) and detail::output_<decltype(xr), sr.size()> and
              (detail::input_<decltype(xi), si.size()> and ...)) {
-  detail::in_order_<sr.to_array(), si.to_array()...>();
   detail::run_<true, sr.to_array(), si.to_array()...>(std::forward<decltype(xr)>(xr), detail::one_{}, xi...);
 }
 
@@ -756,13 +798,11 @@ template <detail::str_ sr, detail::str_... si> constexpr void add(auto &&xr, con
 template <detail::str_ sr, detail::str_... si> constexpr void add(auto &&xr, const auto &b, const auto &...xi)
     requires(sizeof...(si) == sizeof...(xi) and detail::output_<decltype(xr), sr.size()> and
              detail::input_<decltype(b), 0> and (detail::input_<decltype(xi), si.size()> and ...)) {
-  detail::in_order_<sr.to_array(), si.to_array()...>();
   detail::run_<true, sr.to_array(), si.to_array()...>(std::forward<decltype(xr)>(xr), b, xi...);
 }
 
 //! Whether a sum_kernel takes the pattern, or what the loops leave of it.
 template <bool add, detail::str_ sr, detail::str_... si> consteval bool uses_kernel() {
-  detail::in_order_<sr.to_array(), si.to_array()...>();
   return detail::reaches_<add, detail::all_<sr.to_array(), si.to_array()...>(), sr.to_array(), si.to_array()...>();
 }
 
@@ -771,7 +811,6 @@ template <detail::str_ sr, detail::str_... si, class Transform>
 constexpr void tra(auto &&xr, Transform f, const auto &...xi)
     requires(sizeof...(si) == sizeof...(xi) and detail::output_<decltype(xr), sr.size()> and
              (detail::input_<decltype(xi), si.size()> and ...)) {
-  detail::in_order_<sr.to_array(), si.to_array()...>();
   constexpr auto order = detail::order_<sr.to_array(), si.to_array()...>(
       {detail::layout_of_<decltype(xr)>(), detail::layout_of_<decltype(xi)>()...});
   detail::tra_<detail::tra_help_<sr.to_array(), si.to_array()...>,

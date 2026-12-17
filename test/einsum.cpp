@@ -154,12 +154,16 @@ void matvec() {
     for (std::size_t j = 0; j < n; ++j) want_b[i] += A[i, j] * x[j];
   check::near(b, want_b);
 
-  // A^T y: in canonical order the vector comes before the matrix.
+  // A^T y, with the inputs in either order.
   vec c(n), want_c(n);
   ein::sum<"j", "i", "ij">(c, y, A);
   for (std::size_t i = 0; i < m; ++i)
     for (std::size_t j = 0; j < n; ++j) want_c[j] += A[i, j] * y[i];
   check::near(c, want_c);
+
+  vec d(n);
+  ein::sum<"j", "ij", "i">(d, A, y);
+  check::near(d, want_c);
 }
 
 // C_ik = sum_j A_ij B_jk with non-square shapes; "ki" stores the transpose.

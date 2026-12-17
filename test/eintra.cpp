@@ -7,8 +7,8 @@
 //   - an std::mdspan with some indices fixed is a smaller std::mdspan
 //     (index it with [] and .extent(), it is not a range);
 //   - an operand that lacks the index is passed whole.
-// As for ein::sum, the loops follow the layouts, and the inputs must be
-// written in canonical order: f takes them in that order.
+// As for ein::sum, the loops follow the layouts. f takes the inputs in the
+// order they are written.
 
 #include <algorithm>
 #include <array>
@@ -69,20 +69,22 @@ void row_and_column() {
 // An operand without the output's index is passed whole to every call:
 // c_i = max_j A_ij x_j.
 void whole_and_sliced() {
-  const vec As{1, 5, 2, 7, 3, 4};
-  const vec x{2, 1, -1};
-  vec       c(2);
+  const vec  As{1, 5, 2, 7, 3, 4};
+  const vec  x{2, 1, -1};
+  vec        c(2);
+  const auto f = [](const auto &row, const vec &w) {
+    double m = row[0] * w[0];
+    for (std::size_t j = 1; j < row.extent(0); ++j) m = std::max(m, row[j] * w[j]);
+    return m;
+  };
 
-  ein::tra<"i", "ij", "j">(
-      c,
-      [](const auto &row, const vec &w) {
-        double m = row[0] * w[0];
-        for (std::size_t j = 1; j < row.extent(0); ++j) m = std::max(m, row[j] * w[j]);
-        return m;
-      },
-      cmat(As.data(), 2, 3),
-      x);
+  ein::tra<"i", "ij", "j">(c, f, cmat(As.data(), 2, 3), x);
   check::near(c, vec{5, 14});
+
+  // With the inputs the other way round, f takes them the other way round.
+  vec d(2);
+  ein::tra<"i", "j", "ij">(d, [&](const vec &w, const auto &row) { return f(row, w); }, x, cmat(As.data(), 2, 3));
+  check::near(d, vec{5, 14});
 }
 
 // f can call ein::sum on its slices:

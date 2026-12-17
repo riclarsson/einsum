@@ -143,6 +143,25 @@ struct gemm_kernel {
   }
 };
 
+// A matrix's transpose on the same memory: row-major becomes column-major.
+template <class M> auto transposed(const M &C) {
+  using T = typename M::element_type;
+  using E = std::dextents<std::size_t, 2>;
+  if constexpr (row_major<M>)
+    return std::mdspan<T, E, std::layout_left>(C.data_handle(), C.extent(1), C.extent(0));
+  else
+    return std::mdspan<T, E, std::layout_right>(C.data_handle(), C.extent(1), C.extent(0));
+}
+
+// y = beta y + C^T x by dgemv, written for "j", "ij", "i": the matrix before
+// the vector, as BLAS takes them. The canonical order "j", "i", "ij" puts the
+// vector first, so this goes through ein::reorder_kernel.
+struct gemv_transposed {
+  static void operator()(dspan<1> auto &&y, double beta, const matrix auto &C, const dspan<1> auto &x) {
+    gemv(y, beta, 1.0, transposed(C), x);
+  }
+};
+
 // y = beta y + s x by plain loops: what is left of an outer product once its
 // loops have peeled a row or a column. The scalar comes before the vector, so
 // a call that gave them the other way round would not compile.
@@ -168,55 +187,41 @@ struct dot_kernel {
   }
 };
 
-// The canonical form of a pattern, which the specializations are for.
-template <bool add, ein::detail::str_ r, ein::detail::str_... s> using pattern =
-    typename ein::detail::kernel_help<add, r, s...>::type_t;
+// form_ is the canonical form of a pattern. Other index names give the same
+// canonical form, and so the same kernel. The specializations below must
+// write their inputs in canonical order, or they fail to compile, so their
+// operator()s take the inputs in the order written.
+static_assert(ein::detail::form_(ein::detail::pattern_{false, "k", "kj", "j"}) == "a,ab,b");
+static_assert(std::same_as<ein::sum_kernel<{false, "k", "kj", "j"}>, ein::sum_kernel<{false, "i", "ij", "j"}>>);
 
-// order() is the pattern as written with its inputs in the order the kernel
-// takes them, and pattern() the canonical form. The patterns specialized
-// below are written in that order, so their operator()s take the inputs in
-// the order written.
-static_assert(ein::detail::kernel_help<true, "i", "ij", "j">::order() == "i,ij,j");
-static_assert(ein::detail::kernel_help<true, "i", "", "ij", "j">::order() == "i,,ij,j");
-static_assert(ein::detail::kernel_help<true, "ik", "ij", "jk">::order() == "ik,ij,jk");
-static_assert(ein::detail::kernel_help<true, "ik", "", "ij", "jk">::order() == "ik,,ij,jk");
-
-// Other index names give the same canonical form, and so the same kernel.
-// Inputs written in another order fail to compile, with a message that says
-// which order to write them in.
-static_assert(ein::detail::kernel_help<false, "k", "kj", "j">::pattern() == "a,ab,b");
-static_assert(std::same_as<pattern<false, "k", "kj", "j">, pattern<false, "i", "ij", "j">>);
-
-// Print the order each kernel takes its operands in, after the output and
-// beta, and the canonical forms.
-void print_orders() {
-  using ein::detail::kernel_help;
+// Print the canonical forms of the patterns the kernels take.
+void print_patterns() {
   std::println("einkernel: gemv takes {} and {}, gemm takes {} and {}",
-               kernel_help<true, "i", "ij", "j">::order(),
-               kernel_help<true, "i", "", "ij", "j">::order(),
-               kernel_help<true, "ik", "ij", "jk">::order(),
-               kernel_help<true, "ik", "", "ij", "jk">::order());
-  std::println("einkernel: their canonical forms are {}, {}, {} and {}",
-               kernel_help<true, "i", "ij", "j">::pattern(),
-               kernel_help<true, "i", "", "ij", "j">::pattern(),
-               kernel_help<true, "ik", "ij", "jk">::pattern(),
-               kernel_help<true, "ik", "", "ij", "jk">::pattern());
+               ein::detail::form_(ein::detail::pattern_{true, "i", "ij", "j"}),
+               ein::detail::form_(ein::detail::pattern_{true, "i", "", "ij", "j"}),
+               ein::detail::form_(ein::detail::pattern_{true, "ik", "ij", "jk"}),
+               ein::detail::form_(ein::detail::pattern_{true, "ik", "", "ij", "jk"}));
 }
 }  // namespace
 
 // add is false when ein::sum overwrites the output, and true for ein::add or
 // deeper in the loops of an ein::sum that has zeroed the output first, so
 // both are specialized.
-template <> struct ein::sum_kernel<pattern<false, "i", "ij", "j">> : gemv_kernel {};
-template <> struct ein::sum_kernel<pattern<true, "i", "ij", "j">> : gemv_kernel {};
-template <> struct ein::sum_kernel<pattern<false, "i", "", "ij", "j">> : gemv_kernel {};
-template <> struct ein::sum_kernel<pattern<true, "i", "", "ij", "j">> : gemv_kernel {};
-template <> struct ein::sum_kernel<pattern<false, "ik", "ij", "jk">> : gemm_kernel {};
-template <> struct ein::sum_kernel<pattern<true, "ik", "ij", "jk">> : gemm_kernel {};
-template <> struct ein::sum_kernel<pattern<false, "ik", "", "ij", "jk">> : gemm_kernel {};
-template <> struct ein::sum_kernel<pattern<true, "ik", "", "ij", "jk">> : gemm_kernel {};
-template <> struct ein::sum_kernel<pattern<false, "i", "", "i">> : axpy_kernel {};
-template <> struct ein::sum_kernel<pattern<false, "", "i", "i">> : dot_kernel {};
+template <> struct ein::sum_kernel<{false, "i", "ij", "j"}> : gemv_kernel {};
+template <> struct ein::sum_kernel<{true, "i", "ij", "j"}> : gemv_kernel {};
+template <> struct ein::sum_kernel<{false, "i", "", "ij", "j"}> : gemv_kernel {};
+template <> struct ein::sum_kernel<{true, "i", "", "ij", "j"}> : gemv_kernel {};
+template <> struct ein::sum_kernel<{false, "ik", "ij", "jk"}> : gemm_kernel {};
+template <> struct ein::sum_kernel<{true, "ik", "ij", "jk"}> : gemm_kernel {};
+template <> struct ein::sum_kernel<{false, "ik", "", "ij", "jk"}> : gemm_kernel {};
+template <> struct ein::sum_kernel<{true, "ik", "", "ij", "jk"}> : gemm_kernel {};
+template <> struct ein::sum_kernel<{false, "i", "", "i"}> : axpy_kernel {};
+template <> struct ein::sum_kernel<{false, "", "i", "i"}> : dot_kernel {};
+
+// The transposed product: the specialization is in canonical order, and
+// ein::reorder_kernel hands its inputs to gemv_transposed in the order written there.
+template <> struct ein::sum_kernel<{false, "j", "i", "ij"}>
+    : ein::reorder_kernel<gemv_transposed, false, "j", "ij", "i"> {};
 
 namespace {
 using vec   = std::vector<double>;
@@ -278,6 +283,12 @@ void gemv_row_major() {
   ys.assign(m, 99.0);
   ein::sum<"k", "kj", "j">(rvec(ys.data(), m), C, x);
   check::near(gemv_calls, 2);
+  check::near(ys, want);
+
+  // A call may give the inputs in any order; the kernel gets C before x.
+  ys.assign(m, 99.0);
+  ein::sum<"i", "j", "ij">(rvec(ys.data(), m), x, C);
+  check::near(gemv_calls, 3);
   check::near(ys, want);
 }
 
@@ -409,6 +420,37 @@ void gemm_batched() {
   check::near(Cs, want);
 }
 
+// C^T x is one dgemv through ein::reorder_kernel, which gets x before C, as the
+// canonical order has them, and passes C before x to gemv_transposed.
+static_assert(ein::reorder_kernel<gemv_transposed, false, "j", "ij", "i">::from == std::array<std::size_t, 2>{1, 0});
+static_assert(ein::uses_kernel<false, "j", "i", "ij">());
+
+void gemv_reordered() {
+  constexpr std::size_t m = 3, n = 4;
+  const vec             Cs = data(m * n, 0.3), xs = data(m, 1.7);
+  const crvec           x(xs.data(), m);
+  const crmat           C(Cs.data(), m, n);
+  vec                   want(n);
+  for (std::size_t i = 0; i < m; ++i)
+    for (std::size_t j = 0; j < n; ++j) want[j] += C[i, j] * xs[i];
+
+  gemv_calls = 0;
+  last_beta  = -1;
+  vec ys(n, 99.0);
+  ein::sum<"j", "i", "ij">(rvec(ys.data(), n), x, C);
+  check::near(gemv_calls, 1);
+  check::near(last_beta, 0.0);
+  check::near(ys, want);
+
+  const clmat lC(Cs.data(), m, n);
+  ein::sum<"k", "i", "ik">(rvec(ys.data(), n), x, lC);
+  check::near(gemv_calls, 2);
+  vec lwant(n);
+  for (std::size_t i = 0; i < m; ++i)
+    for (std::size_t j = 0; j < n; ++j) lwant[j] += lC[i, j] * xs[i];
+  check::near(ys, lwant);
+}
+
 // A pattern without a specialization runs the loops.
 void other_patterns() {
   const vec As = data(6, 0.2);
@@ -485,6 +527,7 @@ void dot_products() {
 // what is left of it once the loops have peeled some of its indices.
 static_assert(ein::uses_kernel<false, "i", "ij", "j">());
 static_assert(ein::uses_kernel<false, "k", "kj", "j">());
+static_assert(ein::uses_kernel<false, "i", "j", "ij">());
 static_assert(ein::uses_kernel<true, "i", "", "ij", "j">());
 static_assert(ein::uses_kernel<true, "ik", "ij", "jk">());
 
@@ -557,7 +600,7 @@ static_assert(constexpr_gemv() == std::array{21.0, 43.0});
 }  // namespace
 
 int main() {
-  print_orders();
+  print_patterns();
   gemv_row_major();
   gemv_column_major();
   gemv_scaled();
@@ -566,6 +609,7 @@ int main() {
   gemm_scaled();
   gemm_batched();
   other_patterns();
+  gemv_reordered();
   outer_product();
   dot_products();
   faster();
